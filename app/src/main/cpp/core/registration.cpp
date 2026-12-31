@@ -61,9 +61,10 @@ double huberWeight(double r, double delta) {
     return a <= delta ? 1.0 : delta / a;
 }
 
-// Separable [1 2 1]/4 smoothing used only for alignment inputs. It suppresses sensor noise
-// (important for low-light bursts) without changing the geometric relationship between frames.
-FloatImage smoothForAlignment(const FloatImage& img) {
+// Separable [1 2 1]/4 smoothing used only for alignment inputs. One pass suppresses mild noise;
+// two passes (the default for global affine alignment) strongly attenuate detail above the
+// sampling Nyquist limit, so LK aligns the true geometric motion instead of aliasing moire.
+FloatImage binomialFilter(const FloatImage& img) {
     FloatImage tmp(img.w, img.h, 0.0f);
     FloatImage out(img.w, img.h, 0.0f);
     for (int y = 0; y < img.h; ++y) {
@@ -163,7 +164,7 @@ double optimizeAffineLevel(const FloatImage& ref, const FloatImage& frame, Affin
         if (n < 200) break;
         // Weak prior pulling the linear deformation S toward zero (A toward identity); it never
         // acts on the centre translation, which is what alignment must recover accurately.
-        double lam = std::max(1.0, 1e-3 * 0.25 * (H[0] + H[7] + H[21] + H[28]));
+        double lam = std::max(1.0, 2.5e-4 * (H[0] + H[7] + H[14] + H[21]));
         for (int k = 0; k < 4; ++k) {
             H[k * 6 + k] += lam;
             g[k] += lam * S[k];
@@ -479,13 +480,15 @@ bool estimateFrameWarp(const FloatImage& refGuide, const FloatImage& frameGuide,
         return false;
     }
 
-    FloatImage refSmooth = smoothForAlignment(refGuide);
-    FloatImage frameSmooth = smoothForAlignment(frameGuide);
+    FloatImage refSmoothLight = binomialFilter(refGuide);
+    FloatImage frameSmoothLight = binomialFilter(frameGuide);
+    FloatImage refSmooth = binomialFilter(refSmoothLight);
+    FloatImage frameSmooth = binomialFilter(frameSmoothLight);
     auto refPyr = buildPyramid(refSmooth, {});
     auto framePyr = buildPyramid(frameSmooth, {});
     int coarsest = (int)refPyr.size() - 1;
-    int finest = coarsest;
-    while (finest > 0 && std::max(refPyr[finest].w, refPyr[finest].h) > 2048) --finest;
+    int finest = 0;
+    while (finest < coarsest && std::max(refPyr[finest].w, refPyr[finest].h) > 2048) ++finest;
 
     // Normalize a working copy of every level for affine LK (coarse-to-fine).
     std::vector<FloatImage> refNorm, frameNorm;
@@ -503,21 +506,79 @@ bool estimateFrameWarp(const FloatImage& refGuide, const FloatImage& frameGuide,
     }
     // Index mapping: index i in refNorm corresponds to pyramid level (finest + i).
 
-    double coarseDxGuide = 0.0, coarseDyGuide = 0.0, coarseConf = 0.0;
-    if (!phaseCorrelationShift(refSmooth, frameSmooth, coarseDxGuide, coarseDyGuide, coarseConf)) {
-        coarseDxGuide = coarseDyGuide = 0.0;
-        coarseConf = 0.0;
-    }
-    out.coarseConfidence = coarseConf;
-    out.coarseDxGuide = coarseDxGuide;
-    out.coarseDyGuide = coarseDyGuide;
-
-    // Convert guide-pixel coarse shift to the coarsest working level pixels.
+    // Coarse translation: exhaustive normalised cross-correlation on the coarsest level.
+    // The working level is ~32 px wide, so an integer search costs little and is far more robust
+    // on aliased sensor frames than phase correlation. The peak is refined with a separable
+    // parabola before the pyramid LK refine starts.
     const FloatImage& coarseRef = refNorm.back();
-    double scaleCoarse = (double)refGuide.w / coarseRef.w;
+    const FloatImage& coarseFrame = frameNorm.back();
+    const int rangeX = std::min(16, std::max(2, coarseRef.w / 3));
+    const int rangeY = std::min(16, std::max(2, coarseRef.h / 3));
+    const int scoreW = 2 * rangeX + 1;
+    const int scoreH = 2 * rangeY + 1;
+    std::vector<double> scores((size_t)scoreW * scoreH, -2.0);
+    const long long minOverlap = (long long)std::max(64, (coarseRef.w * coarseRef.h) / 5);
+    double bestNcc = -2.0;
+    int bestDx = 0, bestDy = 0;
+    for (int dy = -rangeY; dy <= rangeY; ++dy) {
+        for (int dx = -rangeX; dx <= rangeX; ++dx) {
+            double sumR = 0.0, sumF = 0.0, sumRF = 0.0, sumR2 = 0.0, sumF2 = 0.0;
+            long long cnt = 0;
+            int y0 = std::max(0, -dy);
+            int y1 = std::min(coarseRef.h, coarseFrame.h - dy);
+            int x0 = std::max(0, -dx);
+            int x1 = std::min(coarseRef.w, coarseFrame.w - dx);
+            for (int y = y0; y < y1; ++y) {
+                for (int x = x0; x < x1; ++x) {
+                    double r = coarseRef.at(x, y);
+                    double f = coarseFrame.at(x + dx, y + dy);
+                    sumR += r;
+                    sumF += f;
+                    sumRF += r * f;
+                    sumR2 += r * r;
+                    sumF2 += f * f;
+                    ++cnt;
+                }
+            }
+            double score = -2.0;
+            if (cnt >= minOverlap) {
+                double varR = cnt * sumR2 - sumR * sumR;
+                double varF = cnt * sumF2 - sumF * sumF;
+                double denom = std::sqrt(std::max(0.0, varR) * std::max(0.0, varF));
+                if (denom > 1e-12) score = (cnt * sumRF - sumR * sumF) / denom;
+            }
+            scores[(size_t)(dy + rangeY) * scoreW + (dx + rangeX)] = score;
+            if (score > bestNcc) {
+                bestNcc = score;
+                bestDx = dx;
+                bestDy = dy;
+            }
+        }
+    }
+    auto atScore = [&](int dx, int dy) {
+        if (dx < -rangeX || dx > rangeX || dy < -rangeY || dy > rangeY) return -2.0;
+        return scores[(size_t)(dy + rangeY) * scoreW + (dx + rangeX)];
+    };
+    double subX = 0.0, subY = 0.0;
+    if (bestNcc > -1.5) {
+        double sL = atScore(bestDx - 1, bestDy), sR = atScore(bestDx + 1, bestDy);
+        double denX = sL - 2.0 * bestNcc + sR;
+        if (denX < -1e-9) subX = std::max(-0.5, std::min(0.5, 0.5 * (sL - sR) / denX));
+        double sU = atScore(bestDx, bestDy - 1), sD = atScore(bestDx, bestDy + 1);
+        double denY = sU - 2.0 * bestNcc + sD;
+        if (denY < -1e-9) subY = std::max(-0.5, std::min(0.5, 0.5 * (sU - sD) / denY));
+    }
+    double scaleCoarseX = (double)refGuide.w / coarseRef.w;
+    double scaleCoarseY = (double)refGuide.h / coarseRef.h;
+    double coarseDxCoarse = bestDx + subX;
+    double coarseDyCoarse = bestDy + subY;
+    out.coarseConfidence = std::max(0.0, std::min(1.0, bestNcc));
+    out.coarseDxGuide = coarseDxCoarse * scaleCoarseX;
+    out.coarseDyGuide = coarseDyCoarse * scaleCoarseY;
+
     Affine w;
-    w.t[0] = coarseDxGuide / std::max(1e-6, scaleCoarse);
-    w.t[1] = coarseDyGuide / std::max(1e-6, scaleCoarse);
+    w.t[0] = coarseDxCoarse;
+    w.t[1] = coarseDyCoarse;
 
     double corr = 0.0, rms = 1.0;
     for (int i = (int)refNorm.size() - 1; i >= 0; --i) {
@@ -579,7 +640,7 @@ bool estimateFrameWarp(const FloatImage& refGuide, const FloatImage& frameGuide,
     if (safeRoi.x1 <= safeRoi.x0 || safeRoi.y1 <= safeRoi.y0) {
         safeRoi = {0, 0, refGuide.w, refGuide.h};
     }
-    estimateFlowGrid(refSmooth, frameSmooth, w, safeRoi, noiseSigma * 0.6, out.flow);
+    estimateFlowGrid(refSmoothLight, frameSmoothLight, w, safeRoi, noiseSigma * 0.6, out.flow);
 
     // Global shift at crop center in guide and input pixels, for diagnostics and diversity.
     // Deliberately uses only the global affine warp, not local flow, so a moving subject near the

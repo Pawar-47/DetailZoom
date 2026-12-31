@@ -399,6 +399,8 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
     long long debugLinearCount = 0;
     double debugOutSum = 0.0;
     long long debugOutCount = 0;
+    double preSum[3] = {0.0, 0.0, 0.0};
+    double outSum[3] = {0.0, 0.0, 0.0};
 
     for (int v = 0; v < outH; ++v) {
         double cy = (v + 0.5) / geo.sy - 0.5;
@@ -441,11 +443,17 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
                 rgb[2] += w * src[2];
             }
             size_t idx = (size_t)v * outW + u;
+            preSum[0] += rgb[0];
+            preSum[1] += rgb[1];
+            preSum[2] += rgb[2];
             float r = toneCurveSrgb(rgb[0], tone.gain);
             float g = toneCurveSrgb(rgb[1], tone.gain);
             float b = toneCurveSrgb(rgb[2], tone.gain);
             debugOutSum += (clamp01(r) + clamp01(g) + clamp01(b)) / 3.0;
             ++debugOutCount;
+            outSum[0] += clamp01(r);
+            outSum[1] += clamp01(g);
+            outSum[2] += clamp01(b);
             writePixelRgb(img, idx, r, g, b);
         }
         if ((v & 63) == 0) {
@@ -458,6 +466,14 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
         diag->add("debug.baselineLinearMean", debugLinearCount ? debugLinearSum / debugLinearCount : 0.0, 6);
         diag->add("debug.baselineOutMean", debugOutCount ? debugOutSum / debugOutCount : 0.0, 6);
         diag->add("debug.baselineGain", tone.gain, 6);
+        if (debugOutCount > 0) {
+            diag->add("debug.baselinePreR", preSum[0] / debugOutCount, 6);
+            diag->add("debug.baselinePreG", preSum[1] / debugOutCount, 6);
+            diag->add("debug.baselinePreB", preSum[2] / debugOutCount, 6);
+            diag->add("debug.baselineOutR", outSum[0] / debugOutCount, 6);
+            diag->add("debug.baselineOutG", outSum[1] / debugOutCount, 6);
+            diag->add("debug.baselineOutB", outSum[2] / debugOutCount, 6);
+        }
     }
     return writeRgba(outPath, img);
 }
@@ -649,12 +665,16 @@ bool fuseRaw(const Job& job, const RawCalibration& cal, const RawFrameData& refR
     // Apply colour matrix and collect luminance samples for exposure.
     std::vector<float> lumas;
     lumas.reserve(8192);
+    double linSum[3] = {0.0, 0.0, 0.0};
     for (size_t i = 0; i < n; ++i) {
         float rgb[3] = {accR[i], accG[i], accB[i]};
         applyCcm(cal, rgb);
         accR[i] = rgb[0];
         accG[i] = rgb[1];
         accB[i] = rgb[2];
+        linSum[0] += rgb[0];
+        linSum[1] += rgb[1];
+        linSum[2] += rgb[2];
         if ((i & 7) == 0) {
             float l = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
             if (std::isfinite(l) && l > 0.0f) lumas.push_back(l);
@@ -675,15 +695,29 @@ bool fuseRaw(const Job& job, const RawCalibration& cal, const RawFrameData& refR
         }
         diag.add("debug.reconLinearMean", cnt ? sum / cnt : 0.0, 6);
         diag.add("debug.lumaP995", p995, 6);
+        if (n > 0) {
+            diag.add("debug.reconPreR", linSum[0] / n, 6);
+            diag.add("debug.reconPreG", linSum[1] / n, 6);
+            diag.add("debug.reconPreB", linSum[2] / n, 6);
+        }
     }
 
     reportProgress(progress, "Rendering photograph", 0.78f);
     RgbaImage img(outW, outH);
+    double outSum[3] = {0.0, 0.0, 0.0};
     for (size_t i = 0; i < n; ++i) {
         float r = toneCurveSrgb(accR[i], gain);
         float g = toneCurveSrgb(accG[i], gain);
         float b = toneCurveSrgb(accB[i], gain);
+        outSum[0] += clamp01(r);
+        outSum[1] += clamp01(g);
+        outSum[2] += clamp01(b);
         writePixelRgb(img, i, r, g, b);
+    }
+    if (n > 0) {
+        diag.add("debug.reconOutR", outSum[0] / n, 6);
+        diag.add("debug.reconOutG", outSum[1] / n, 6);
+        diag.add("debug.reconOutB", outSum[2] / n, 6);
     }
     accR.clear(); accR.shrink_to_fit();
     accG.clear(); accG.shrink_to_fit();

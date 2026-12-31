@@ -109,6 +109,25 @@ jobs:
           python scripts/run_native_tests.py --cli native-tests/build/detailzoom_cli --generate \
             --work ci-out/synth --artifacts ci-out/native-artifacts --report ci-out/native-report.md
 
+      - name: Upload native test report and comparison crops
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-engine-synthetic-results
+          path: |
+            ci-out/native-report.md
+            ci-out/native-report.json
+            ci-out/native-artifacts/**
+          if-no-files-found: ignore
+          retention-days: 30
+
+  ncnn-ai-smoke:
+    name: NCNN model smoke test (CPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
       - name: Build with NCNN and run bundled model smoke test (CPU)
         run: |
           sudo apt-get update -qq
@@ -127,15 +146,11 @@ jobs:
             app/src/main/assets/models/realesr-general-x4v3.bin \
             ci-out/ai-smoke | tee ci-out/ai-smoke/report.txt
 
-      - name: Upload native test report and comparison crops
+      - name: Upload AI smoke test output
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: native-engine-synthetic-results
-          path: |
-            ci-out/native-report.md
-            ci-out/native-report.json
-            ci-out/native-artifacts/**
-            ci-out/ai-smoke/**
+          name: ncnn-ai-smoke-results
+          path: ci-out/ai-smoke/**
           if-no-files-found: ignore
           retention-days: 30
