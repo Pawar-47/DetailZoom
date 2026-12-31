@@ -144,14 +144,16 @@ def save_comparison(out_path: Path, gt: np.ndarray, baseline: np.ndarray, recon:
 def run_case(cli: Path, case_dir: Path, artifact_dir: Path) -> dict:
     meta = json.loads((case_dir / "meta.json").read_text())
     proc = subprocess.run([str(cli), str(case_dir / "job.txt")], capture_output=True, text=True)
+    result_file = case_dir / "result.txt"
+    raw_result = result_file.read_text() if result_file.exists() else "(no result.txt)"
     if proc.returncode != 0:
         return {
             "name": meta["name"],
             "passed": False,
-            "reason": f"engine exit {proc.returncode}: {proc.stderr.strip()[-400:]}",
+            "reason": f"engine exit {proc.returncode}: {proc.stderr.strip()[-1500:]} | result: {raw_result[-800:]}",
             "stdout": proc.stdout,
         }
-    result = parse_result(case_dir / "result.txt")
+    result = parse_result(result_file) if result_file.exists() else {}
     if result.get("status") != "ok":
         return {"name": meta["name"], "passed": False, "reason": f"status={result.get('status')} error={result.get('error')}"}
     ref_index = int(result["frames.reference"])

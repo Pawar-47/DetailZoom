@@ -81,13 +81,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -923,7 +923,7 @@ private fun Modifier.pointerInputCompat(
     onTap: (Float, Float, Offset) -> Unit,
 ): Modifier = this
     .then(
-        Modifier.pointerInput(Unit) {
+        Modifier.pointerInput(boxSize) {
             detectTapGestures(
                 onDoubleTap = {
                     val cur = vm.state.value.zoomWithinLens

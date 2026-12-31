@@ -25,6 +25,9 @@ struct Diag {
         }
         items.emplace_back(key, value);
     }
+    void add(const std::string& key, const char* value) {
+        add(key, std::string(value ? value : ""));
+    }
     void add(const std::string& key, double value, int precision = 4);
     void add(const std::string& key, int value);
     void add(const std::string& key, bool value) { add(key, std::string(value ? "1" : "0")); }
