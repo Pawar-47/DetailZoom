@@ -9,15 +9,57 @@ using [TEST_PROTOCOL.md](TEST_PROTOCOL.md) on hardware.
 ## Synthetic engine results (updated by CI)
 
 The native engine CI job generates deterministic synthetic RAW/YUV bursts with known
-ground truth and writes `ci-out/native-report.md` / `.json` plus 1:1 comparison crops as
-workflow artifacts. Link the latest green workflow run here when available:
+high-resolution ground truth (lens blur σ = 0.55 HR px, 2×2 sensor integration, sub-pixel
+Fourier shifts, Bayer RGGB mosaic with black/white normalisation, quantisation, Gaussian + shot
+noise, and one scene with a moving car) and runs the host-built C++ engine on them. It writes
+`ci-out/native-report.md` / `.json` plus 1:1 comparison crops as workflow artifacts. The table
+below is copied from the latest CI run on `main` (commit `e54fd2d`, run 53033475337); the
+per-run report and artifacts are the source of truth. Values are **measured synthetic results
+only** and do not claim real-camera quality.
 
-- Latest workflow: see GitHub Actions for commit `main`.
-- Metrics table: generated per run (not hand-written). Gates: RAW static PSNR gain ≥ 1.0 dB
-  and positive SSIM gain; YUV static gain ≥ 0.5 dB; low-light gain ≥ 0.8 dB; alignment error
-  ≤ 0.25 px; moving-object ghost MAE ≤ 0.04 and within 0.015 of baseline; tripod classified
-  `multi_frame_fusion` without PSNR regression > 0.15 dB; single frame classified
-  `single_frame_fallback`.
+| Case | Class | PSNR base | PSNR recon | ΔPSNR | ΔLumaPSNR | ΔChromaPSNR | SSIM base | SSIM recon | ΔSSIM | Frames | Align err px | Result |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| raw_static | super_resolution | 19.41 | 21.15 | +1.75 | +1.90 | +1.73 | 0.7124 | 0.8447 | +0.1323 | 8 | 0.047 | PASS |
+| yuv_static | super_resolution | 25.43 | 26.43 | +0.99 | +1.81 | +0.09 | 0.9147 | 0.9581 | +0.0434 | 8 | 0.025 | PASS |
+| raw_lowlight | super_resolution | 16.31 | 18.31 | +2.00 | +1.54 | +2.46 | 0.4081 | 0.4507 | +0.0426 | 10 | 0.180 | PASS |
+| raw_tripod | multi_frame_fusion | 20.58 | 21.54 | +0.95 | +1.94 | -0.78 | 0.7277 | 0.8408 | +0.1131 | 6 | n/a | PASS |
+| raw_moving | super_resolution | 21.06 | 22.89 | +1.82 | +1.57 | +1.47 | 0.7186 | 0.8347 | +0.1161 | 8 | 0.047 | PASS |
+| raw_single | single_frame_fallback | 20.52 | 21.40 | +0.88 | +1.91 | -0.57 | 0.7300 | 0.8353 | +0.1053 | 1 | n/a | PASS |
+
+Moving-object ghost gate (`raw_moving`, ghost-region MAE vs ground truth): single-frame baseline
+0.0665, reference-frame-only reconstruction 0.0511, multi-frame reconstruction 0.0420 (limit
+0.0591 = reference-only + 0.008). Multi-frame fusion therefore improves the moving region
+instead of ghosting into it.
+
+Exposure consistency gate (RAW display mean vs ground truth mean): all baseline and
+reconstruction means are within 0.02 of ground truth (gate 0.05).
+
+Gates enforced by `scripts/run_native_tests.py`:
+
+- RAW static: class `super_resolution`; PSNR gain ≥ 1.0 dB; SSIM gain > 0; at least 6 aligned
+  frames checked with worst |estimated − expected| shift error ≤ 0.25 px; exposure consistency
+  for all linear-scene RAW cases.
+- YUV static: class `super_resolution`; PSNR gain ≥ 0.5 dB; SSIM gain > 0.
+- Low light: PSNR gain ≥ 0.8 dB; SSIM gain > 0.
+- Tripod (zero shift): class `multi_frame_fusion`; reconstruction PSNR ≥ baseline − 0.15 dB
+  (no fake super-resolution claim when there is no sub-pixel diversity).
+- Moving object: ghost-region MAE ≤ max(0.03, reference-only reconstruction ghost MAE + 0.008)
+  and ≤ baseline + 0.015; PSNR ≥ baseline − 0.25 dB.
+- Single frame: class `single_frame_fallback`.
+
+Notes and limits of this evidence:
+
+- Synthetic tests run with `ai.enabled=0`; they validate the reconstruction engine, not the AI
+  stage. The optional NCNN refinement is covered separately by a host smoke test that loads the
+  bundled `realesr-general-x4v3` model, runs tiled 4× inference and checks finite output/mean
+  and pixel changes. On-device Vulkan/CPU timing and visual behaviour of the AI stage remain
+  device-protocol items.
+- Raw tripod and single-frame cases show a small chroma-PSNR regression versus the single-frame
+  baseline (about −0.8 and −0.6 dB) while luma, overall PSNR and SSIM improve; this is reported
+  as measured rather than hidden.
+- Alignment is verified on synthetic frames in the range ±1.3 px; larger handheld shifts and
+  rotations rely on the coarse NCC search and pyramid and must be validated on real devices.
+- Processing times in the host report are desktop CI timings, not phone timings.
 
 ## Real-device matrix (pending hardware)
 
@@ -53,3 +95,4 @@ workflow artifacts. Link the latest green workflow run here when available:
 - Real Vulkan/CPU timing and thermal behaviour of NCNN refinement on phones.
 - Real-device UI screenshots and gesture checks (no emulator/device attached to this chat).
 - Stock-camera comparison images.
+- Runtime behaviour of MediaStore saving, JPEG orientation and gallery loading on device.
