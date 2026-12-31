@@ -178,7 +178,9 @@ def make_scene(width: int, height: int, seed: int) -> np.ndarray:
     arr = np.asarray(pil).astype(np.float32) / 255.0
 
     # Micro-texture: high-frequency chirp patches (real luminance detail below LR Nyquist).
-    patch_y0, patch_y1, patch_x0, patch_x1 = 600, 686, 810, 1320
+    patch_y0, patch_y1 = 600, 686
+    patch_x0 = 810
+    patch_x1 = min(width, patch_x0 + 290)
     py, px = np.mgrid[patch_y0:patch_y1, patch_x0:patch_x1].astype(np.float32)
     chirp_freq = 0.45 + 0.09 * (px - patch_x0)
     chirp = 0.10 * np.sin(px * 0.35 + py * 0.2 + chirp_freq * (px - patch_x0) * 0.9)
