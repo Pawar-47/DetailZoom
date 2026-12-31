@@ -445,16 +445,27 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
             double cx = (u + 0.5) / geo.sx - 0.5;
             int ix = (int)std::floor(cx);
             float fx = (float)(cx - ix);
-            float rgb[3] = {0.0f, 0.0f, 0.0f};
+            float wx[4];
+            int cxIndex[4];
             for (int j = 0; j < 4; ++j) {
-                int cxj = std::max(0, std::min(cacheW - 1, ix - 1 + j));
-                float wx = cubicCatmullRom(fx - (j - 1));
-                float w = wx * wy[j];
-                weightSumCheck += w;
-                const float* src = &rowCache[j][(size_t)cxj * 3];
-                rgb[0] += w * src[0];
-                rgb[1] += w * src[1];
-                rgb[2] += w * src[2];
+                cxIndex[j] = std::max(0, std::min(cacheW - 1, ix - 1 + j));
+                wx[j] = cubicCatmullRom(fx - (j - 1));
+            }
+            // Separable 2D Catmull-Rom: 4 rows x 4 columns. (Using one shared tap index for both
+            // axes collapses this to a sparse diagonal sum and loses about 40% of the brightness.)
+            float rgb[3] = {0.0f, 0.0f, 0.0f};
+            for (int rj = 0; rj < 4; ++rj) {
+                float wyv = wy[rj];
+                if (wyv == 0.0f) continue;
+                const float* row = rowCache[rj].data();
+                for (int cj = 0; cj < 4; ++cj) {
+                    float w = wyv * wx[cj];
+                    weightSumCheck += w;
+                    const float* src = &row[(size_t)cxIndex[cj] * 3];
+                    rgb[0] += w * src[0];
+                    rgb[1] += w * src[1];
+                    rgb[2] += w * src[2];
+                }
             }
             ++weightCount;
             size_t idx = (size_t)v * outW + u;
