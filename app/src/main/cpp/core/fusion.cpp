@@ -239,6 +239,19 @@ void fillChromaHoles(FloatImage& img, const std::vector<uint8_t>& hasData, int i
 
 float clampScaleGain(float gain) { return std::max(0.05f, std::min(64.0f, gain)); }
 
+// Photometric consistency weight against the reference sample. Differences within ~1 gate unit
+// (3 sigma) keep full weight so burst averaging still denoises; larger differences fall off
+// steeply so moving objects and occlusions cannot ghost into the reconstruction.
+inline float outlierGate(double q) {
+    double e = q * q - 1.0;
+    return e <= 0.0 ? 1.0f : (float)(1.0 / (1.0 + e * e));
+}
+
+inline float outlierGateSq(double q2) {
+    double e = q2 - 1.0;
+    return e <= 0.0 ? 1.0f : (float)(1.0 / (1.0 + e * e));
+}
+
 float sampleVectorBilinear(const std::vector<float>& data, int w, int h, float x, float y) {
     x = std::max(0.0f, std::min((float)(w - 1), x));
     y = std::max(0.0f, std::min((float)(h - 1), y));
@@ -580,10 +593,7 @@ bool fuseRaw(const Job& job, const RawCalibration& cal, const RawFrameData& refR
                 if (!ff.isReference) {
                     float expected = sampleRawChannelNorm(refRaw, cal.cfa, cal.black[color], cal.white, color,
                                                           refX, refY);
-                    double q = std::fabs((double)v - expected) / gateScale;
-                    // Quartic falloff: near-noise samples keep full weight, real photometric
-                    // outliers from moving objects are rejected decisively.
-                    gate = (float)(1.0 / (1.0 + q * q * q * q));
+                    gate = outlierGate(std::fabs((double)v - expected) / gateScale);
                 }
                 float wt = (float)(ff.weight * tw * gate);
                 if (wt <= 8e-4f) continue;
@@ -808,8 +818,7 @@ bool fuseYuv(const Job& job, const YuvFrameData& refYuv, const FloatImage& refGu
                 float gate = 1.0f;
                 if (!ff.isReference) {
                     float expected = sampleBilinear(refGuide, (float)pgx, (float)pgy, true);
-                    double q = std::fabs((double)v - expected) / gateScaleY;
-                    gate = (float)(1.0 / (1.0 + q * q * q * q));
+                    gate = outlierGate(std::fabs((double)v - expected) / gateScaleY);
                 }
                 float wt = (float)(ff.weight * tw * gate);
                 if (wt <= 8e-4f) continue;
@@ -864,8 +873,7 @@ bool fuseYuv(const Job& job, const YuvFrameData& refYuv, const FloatImage& refGu
                     sampleYuvChroma(refYuv, pgx, pgy, eu, ev);
                     double qu = std::fabs((double)uVal - eu) / gateScaleC;
                     double qv = std::fabs((double)vVal - ev) / gateScaleC;
-                    double q4 = (qu * qu + qv * qv);
-                    gate = (float)(1.0 / (1.0 + q4 * q4));
+                    gate = outlierGateSq(qu * qu + qv * qv);
                 }
                 float wt = (float)(ff.weight * tw * gate);
                 if (wt <= 8e-4f) continue;
@@ -964,8 +972,7 @@ bool fuseYuv(const Job& job, const YuvFrameData& refYuv, const FloatImage& refGu
                     float gate = 1.0f;
                     if (!ff.isReference) {
                         float expected = sampleBilinear(refGuide, (float)pgx, (float)pgy, true);
-                        double q = std::fabs((double)observed - expected) / gateScaleY;
-                        gate = (float)(1.0 / (1.0 + q * q * q * q));
+                        gate = outlierGate(std::fabs((double)observed - expected) / gateScaleY);
                     }
                     float wt = (float)(ff.weight * tw * gate);
                     if (wt <= 8e-4f) continue;
