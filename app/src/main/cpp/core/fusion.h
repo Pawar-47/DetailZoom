@@ -42,7 +42,7 @@ bool generateYuvBaseline(const Job& job, const YuvFrameData& refYuv, const Float
 bool fuseRaw(const Job& job, const RawCalibration& cal, const RawFrameData& refRaw,
              const FloatImage& refGuide, const OutputGeometry& geo,
              const std::vector<FusionFrame>& frames, int refFusionIndex, const std::string& outPath,
-             const std::string& mode, Diag& diag, const ProgressFn& progress);
+             const std::string& mode, Diag& diag, const ProgressFn& progress, float fixedToneGain = 0.0f);
 
 bool fuseYuv(const Job& job, const YuvFrameData& refYuv, const FloatImage& refGuide,
              const OutputGeometry& geo, const std::vector<FusionFrame>& frames, int refFusionIndex,

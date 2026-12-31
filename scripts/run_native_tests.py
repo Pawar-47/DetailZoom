@@ -214,6 +214,7 @@ def run_case(cli: Path, case_dir: Path, artifact_dir: Path) -> dict:
         dref = meta["offsets"][ref_index]
         max_err = 0.0
         checked = 0
+        checks = []
         for i, d in enumerate(meta["offsets"]):
             if i == ref_index:
                 continue
@@ -225,8 +226,12 @@ def run_case(cli: Path, case_dir: Path, artifact_dir: Path) -> dict:
             exp_y = d["dy"] - dref["dy"]
             max_err = max(max_err, abs(est_x - exp_x), abs(est_y - exp_y))
             checked += 1
+            checks.append({"frame": i, "est": [round(est_x, 3), round(est_y, 3)],
+                           "expected": [round(exp_x, 3), round(exp_y, 3)]})
         metrics["alignmentMaxErrorPx"] = round(max_err, 4)
         metrics["alignmentCheckedFrames"] = checked
+        metrics["alignmentChecks"] = checks
+        metrics["refShift"] = [dref["dx"], dref["dy"]]
 
     reasons: list[str] = []
     klass = result.get("result.class")

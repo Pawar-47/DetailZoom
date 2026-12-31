@@ -355,8 +355,8 @@ void applyCcm(const RawCalibration& cal, float rgb[3]) {
 
 float computeRawToneGain(const Job& job, const RawFrameData& refRaw, const RawCalibration& cal) {
     std::vector<float> lumas;
-    lumas.reserve(4096);
-    int nx = 48, ny = 48;
+    lumas.reserve(16384);
+    int nx = 128, ny = 128;
     for (int j = 0; j < ny; ++j) {
         int y = job.cropY + (int)((j + 0.5) * job.cropH / ny);
         for (int i = 0; i < nx; ++i) {
@@ -462,7 +462,7 @@ bool generateYuvBaseline(const Job& job, const YuvFrameData& refYuv, const Float
 bool fuseRaw(const Job& job, const RawCalibration& cal, const RawFrameData& refRaw,
              const FloatImage& refGuide, const OutputGeometry& geo,
              const std::vector<FusionFrame>& frames, int refFusionIndex, const std::string& outPath,
-             const std::string& mode, Diag& diag, const ProgressFn& progress) {
+             const std::string& mode, Diag& diag, const ProgressFn& progress, float fixedToneGain) {
     (void)refGuide;
     if (frames.empty() || refFusionIndex < 0 || refFusionIndex >= (int)frames.size()) return false;
     const int outW = geo.outW, outH = geo.outH;
@@ -632,7 +632,10 @@ bool fuseRaw(const Job& job, const RawCalibration& cal, const RawFrameData& refR
         }
     }
     float p995 = computeP99_5(lumas);
-    float gain = clampScaleGain(0.82f / std::max(1e-4f, p995));
+    // Use the same exposure/tone scale as the original baseline when supplied, so comparison
+    // between original, reconstruction and final is not confounded by different brightness.
+    float gain = fixedToneGain > 0.0f ? clampScaleGain(fixedToneGain)
+                                      : clampScaleGain(0.82f / std::max(1e-4f, p995));
     diag.add("tone.gain", gain);
 
     reportProgress(progress, "Rendering photograph", 0.78f);

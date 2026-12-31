@@ -19,7 +19,7 @@ add_library(detailzoom_core SHARED
 )
 
 target_include_directories(detailzoom_core PRIVATE core)
-target_compile_options(detailzoom_core PRIVATE -O3 -fno-math-errno)
+target_compile_options(detailzoom_core PRIVATE -O3 -fexceptions -frtti -fno-math-errno)
 
 if(EXISTS "${NCNN_ROOT}/${ANDROID_ABI}/lib/cmake/ncnn/ncnnConfig.cmake")
     set(ncnn_DIR "${NCNN_ROOT}/${ANDROID_ABI}/lib/cmake/ncnn")

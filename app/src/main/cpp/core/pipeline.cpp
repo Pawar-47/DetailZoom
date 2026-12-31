@@ -409,7 +409,7 @@ ProcessOutcome runPipeline(const std::string& jobPath, const ProgressFn& progres
         }
         reportProgress(progress, "Aligning complete", 0.42f);
         bool fusionOk = raw ? fuseRaw(job, cal, refRaw, refGuide, geo, fusionFrames, refFusionIndex, reconPath,
-                                      job.mode, outcome.diag, mapProgress(progress, 0.42f, 0.74f))
+                                      job.mode, outcome.diag, mapProgress(progress, 0.42f, 0.74f), tone.gain)
                             : fuseYuv(job, refYuv, refGuide, geo, fusionFrames, refFusionIndex, reconPath, job.mode,
                                       outcome.diag, mapProgress(progress, 0.42f, 0.74f));
         if (!fusionOk) {
