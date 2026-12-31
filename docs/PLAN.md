@@ -42,7 +42,7 @@ repository. Therefore no existing behaviour is at risk, and every file below is 
 |---|---|---|---|
 | R1 | Genuine computational SR, not crop+sharpen | Scatter-fusion of real RAW/YUV samples on HR grid, affine+tile alignment, robust weighting | Synthetic GT test: PSNR/SSIM vs bicubic > threshold; coverage/diversity diagnostics |
 | R2 | Inspect/research MFSR, IPOL, RAW Bayer, registration, fusion, denoise, classical/neural SR, NCNN, Camera2 | `docs/RESEARCH.md`; algorithms implemented in `app/src/main/cpp/core` | Design review against cited papers; code-linked decisions |
-| R3 | Inspect licences/dependencies/weights | `docs/THIRD_PARTY.md`; only NCNN (BSD-3) + Real-ESRGAN general x4v3 weights (BSD-3) | Files included in repo; CI checksum pinning |
+| R3 | Inspect licences/dependencies/weights | `docs/THIRD_PARTY.md`; only NCNN (BSD-3) + Real-ESRGAN general x4v3 weights (BSD-3) | Files included in repo; ncnn version pinned in Gradle; model files committed with licences |
 | R4 | Verify Android suitability, memory, ABIs, GPU | arm64-v8a + armeabi-v7a + x86_64, prebuilt NCNN, CPU fallback, profile caps, proxy-scale AI | CI builds all ABIs; AI smoke test; runtime capability fallbacks |
 | R5 | Intelligent frame acquisition | Camera2 RAW/YUV ImageReaders; 3A lock via manual values/lock flags; fixed exposure/WB/focus; burst length by profile/mode; per-frame metadata + timestamps; quality/alignment frame rejection | Unit-test job metadata; synthetic rejection tests; device protocol |
 | R6 | RAW when supported/beneficial; else best stream | Auto: RAW_SENSOR if advertised and session config succeeds; on failure recreate YUV session; user override | Session fallback code + diagnostics; device protocol |
