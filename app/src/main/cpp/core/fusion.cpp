@@ -74,11 +74,11 @@ EdgeField buildEdges(const FloatImage& guide01) {
 // with red-black Gauss-Seidel. out must be initialized (used as fallback and starting point).
 void solveGuided(const std::vector<float>& data, const std::vector<uint16_t>& weightsFixed,
                  const FloatImage& guide01, FloatImage& out, float lambda = kSolverLambda,
-                 int iterations = kSolverIterations) {
+                 int iterations = kSolverIterations, float dataWeightScale = 1.0f) {
     const int w = out.w;
     const int h = out.h;
     EdgeField edges = buildEdges(guide01);
-    const float invScale = 1.0f / kFixedWeightScale;
+    const float invScale = dataWeightScale / kFixedWeightScale;
     const float inv255 = 1.0f / 255.0f;
     for (int iter = 0; iter < iterations; ++iter) {
         for (int parity = 0; parity < 2; ++parity) {
@@ -580,8 +580,10 @@ bool fuseRaw(const Job& job, const RawCalibration& cal, const RawFrameData& refR
                 if (!ff.isReference) {
                     float expected = sampleRawChannelNorm(refRaw, cal.cfa, cal.black[color], cal.white, color,
                                                           refX, refY);
-                    double diff = std::fabs((double)v - expected);
-                    gate = (float)(1.0 / (1.0 + (diff / gateScale) * (diff / gateScale)));
+                    double q = std::fabs((double)v - expected) / gateScale;
+                    // Quartic falloff: near-noise samples keep full weight, real photometric
+                    // outliers from moving objects are rejected decisively.
+                    gate = (float)(1.0 / (1.0 + q * q * q * q));
                 }
                 float wt = (float)(ff.weight * tw * gate);
                 if (wt <= 8e-4f) continue;
@@ -674,7 +676,9 @@ bool fuseRaw(const Job& job, const RawCalibration& cal, const RawFrameData& refR
             else acc[i] = 0.0f;
         }
         FloatImage diff(outW, outH, 0.0f);
-        solveGuided(acc, wFixed, greenGuide01, diff);
+        // R/B samples are half as dense as green (one site per 2x2 CFA cell each). Up-weight the
+        // colour-difference data so the regulariser fills gaps instead of blurring colour edges.
+        solveGuided(acc, wFixed, greenGuide01, diff, kSolverLambda, kSolverIterations, 4.0f);
         for (size_t i = 0; i < n; ++i) {
             float v = accG[i] + diff.data[i];
             // Allow slight negative values for the CCM, but prevent runaway extrapolation.
@@ -804,8 +808,8 @@ bool fuseYuv(const Job& job, const YuvFrameData& refYuv, const FloatImage& refGu
                 float gate = 1.0f;
                 if (!ff.isReference) {
                     float expected = sampleBilinear(refGuide, (float)pgx, (float)pgy, true);
-                    double diff = std::fabs((double)v - expected);
-                    gate = (float)(1.0 / (1.0 + (diff / gateScaleY) * (diff / gateScaleY)));
+                    double q = std::fabs((double)v - expected) / gateScaleY;
+                    gate = (float)(1.0 / (1.0 + q * q * q * q));
                 }
                 float wt = (float)(ff.weight * tw * gate);
                 if (wt <= 8e-4f) continue;
@@ -858,10 +862,10 @@ bool fuseYuv(const Job& job, const YuvFrameData& refYuv, const FloatImage& refGu
                 if (!ff.isReference) {
                     float eu, ev;
                     sampleYuvChroma(refYuv, pgx, pgy, eu, ev);
-                    double du = std::fabs((double)uVal - eu);
-                    double dv = std::fabs((double)vVal - ev);
-                    gate = (float)(1.0 / (1.0 + (du / gateScaleC) * (du / gateScaleC) +
-                                          (dv / gateScaleC) * (dv / gateScaleC)));
+                    double qu = std::fabs((double)uVal - eu) / gateScaleC;
+                    double qv = std::fabs((double)vVal - ev) / gateScaleC;
+                    double q4 = (qu * qu + qv * qv);
+                    gate = (float)(1.0 / (1.0 + q4 * q4));
                 }
                 float wt = (float)(ff.weight * tw * gate);
                 if (wt <= 8e-4f) continue;
@@ -960,8 +964,8 @@ bool fuseYuv(const Job& job, const YuvFrameData& refYuv, const FloatImage& refGu
                     float gate = 1.0f;
                     if (!ff.isReference) {
                         float expected = sampleBilinear(refGuide, (float)pgx, (float)pgy, true);
-                        double diff = std::fabs((double)observed - expected);
-                        gate = (float)(1.0 / (1.0 + (diff / gateScaleY) * (diff / gateScaleY)));
+                        double q = std::fabs((double)observed - expected) / gateScaleY;
+                        gate = (float)(1.0 / (1.0 + q * q * q * q));
                     }
                     float wt = (float)(ff.weight * tw * gate);
                     if (wt <= 8e-4f) continue;

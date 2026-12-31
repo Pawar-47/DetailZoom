@@ -156,6 +156,51 @@ def save_comparison(out_path: Path, gt: np.ndarray, baseline: np.ndarray, recon:
     out.save(out_path)
 
 
+def run_single_reference_floor(cli: Path, case_dir: Path, ref_index: int, ghost: np.ndarray, gt: np.ndarray) -> dict:
+    """Runs the engine on the reference frame alone in the same burst geometry.
+
+    The moving-object gate compares the multi-frame reconstruction against this floor: if merging
+    the other frames introduced ghosting in the moving region, the error there would exceed the
+    reference-only reconstruction.
+    """
+    lines = (case_dir / "job.txt").read_text().splitlines()
+    single_lines: list[str] = []
+    ref_prefix = f"frame.{ref_index}."
+    for line in lines:
+        if line.startswith("frame."):
+            continue
+        if line.startswith("maxFrames="):
+            single_lines.append("frame.count=1")
+            for orig in lines:
+                if not orig.startswith(ref_prefix):
+                    continue
+                key, value = orig.split("=", 1)
+                suffix = key[len(ref_prefix):]
+                if suffix == "file":
+                    value = "../" + value
+                single_lines.append(f"frame.0.{suffix}={value}")
+        single_lines.append(line)
+    sub = case_dir / "single_ref"
+    sub.mkdir(parents=True, exist_ok=True)
+    job = sub / "job.txt"
+    job.write_text("\n".join(single_lines) + "\n")
+    proc = subprocess.run([str(cli), str(job)], capture_output=True, text=True)
+    result_file = sub / "result.txt"
+    info: dict = {}
+    if proc.returncode != 0 or not result_file.exists():
+        return info
+    res = parse_result(result_file)
+    if res.get("status") != "ok":
+        return info
+    w, h = int(res["result.outputWidth"]), int(res["result.outputHeight"])
+    single_recon = load_rgba(sub / "recon.rgba", w, h)
+    if single_recon.shape == gt.shape:
+        info["psnr"] = round(psnr(single_recon, gt), 4)
+        info["ssim"] = round(ssim(single_recon, gt), 5)
+        info["ghostMae"] = round(float(np.mean(np.abs(single_recon[ghost] - gt[ghost]))), 5)
+    return info
+
+
 def run_case(cli: Path, case_dir: Path, artifact_dir: Path) -> dict:
     meta = json.loads((case_dir / "meta.json").read_text())
     proc = subprocess.run([str(cli), str(case_dir / "job.txt")], capture_output=True, text=True)
@@ -297,10 +342,22 @@ def run_case(cli: Path, case_dir: Path, artifact_dir: Path) -> dict:
             ghost_recon = float(np.mean(np.abs(recon[gm] - gt[gm])))
             metrics["ghostMaeBaseline"] = round(ghost_base, 5)
             metrics["ghostMaeRecon"] = round(ghost_recon, 5)
-            if ghost_recon > 0.04:
-                reasons.append(f"ghost MAE {ghost_recon:.4f} > 0.04")
+            # Reference-frame-only reconstruction in the same geometry is the no-ghost floor.
+            floor = run_single_reference_floor(cli, case_dir, ref_index, gm, gt)
+            if "ghostMae" in floor:
+                metrics["ghostMaeSingleRef"] = floor["ghostMae"]
+                metrics["singleRefPsnr"] = floor.get("psnr")
+                metrics["singleRefSsim"] = floor.get("ssim")
+                limit = max(0.03, floor["ghostMae"] + 0.008)
+                if ghost_recon > limit:
+                    reasons.append(
+                        f"ghost MAE {ghost_recon:.4f} > reference-only floor {floor['ghostMae']:.4f} "
+                        f"+ 0.008 (limit {limit:.4f})")
+            else:
+                reasons.append("single-reference floor run failed")
             if ghost_recon > ghost_base + 0.015:
                 reasons.append(f"ghost MAE {ghost_recon:.4f} exceeds baseline {ghost_base:.4f} + 0.015")
+            metrics["ghostMaeLimit"] = round(max(0.03, metrics.get("ghostMaeSingleRef", 0.03) + 0.008), 5)
         if metrics["psnrRecon"] < metrics["psnrBaseline"] - 0.25:
             reasons.append(f"moving-scene PSNR regressed by {metrics['psnrBaseline'] - metrics['psnrRecon']:.2f} dB")
     elif meta["name"] == "raw_single":
@@ -356,7 +413,12 @@ def main() -> int:
     if ghost:
         lines.append("")
         lines.append("Moving-object ghost gate: ghost-region MAE vs ground truth — " +
-                     ", ".join(f"{g['name']}: baseline {g['ghostMaeBaseline']:.4f}, recon {g['ghostMaeRecon']:.4f}" for g in ghost))
+                     ", ".join(
+                         f"{g['name']}: baseline {g['ghostMaeBaseline']:.4f}, "
+                         f"reference-only recon {g.get('ghostMaeSingleRef', float('nan')):.4f}, "
+                         f"multi-frame recon {g['ghostMaeRecon']:.4f} "
+                         f"(limit {g.get('ghostMaeLimit', float('nan')):.4f})"
+                         for g in ghost))
     debug_metrics = [m for m in metrics if any(k.startswith("diag.") for k in m)]
     if debug_metrics:
         lines.append("")
