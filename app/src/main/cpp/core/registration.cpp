@@ -122,24 +122,36 @@ double pearsonAtLevel(const FloatImage& ref, const FloatImage& frame, const Affi
 }
 
 // Optimizes an affine warp at one pyramid level. ref and frame are normalized copies.
+// Parameterisation: q = p + tc + S * (p - c), where c is the image centre, S = A - I and tc is the
+// displacement at the image centre. Centring decouples translation from scale/shear and makes the
+// 6x6 normal equations well conditioned; the old (A, t) form let A absorb horizontal translation.
 double optimizeAffineLevel(const FloatImage& ref, const FloatImage& frame, Affine& w) {
     const int stride = ((long long)ref.w * ref.h > 1'200'000) ? 2 : 1;
     const double huberDelta = 0.12;
-    double lastCorr = 0.0;
-    double lastRms = 1.0;
-    for (int iter = 0; iter < 16; ++iter) {
+    const double cx = 0.5 * (ref.w - 1);
+    const double cy = 0.5 * (ref.h - 1);
+    double S[4] = {w.A[0] - 1.0, w.A[1], w.A[2], w.A[3] - 1.0};
+    double tc[2] = {(w.A[0] - 1.0) * cx + w.A[1] * cy + w.t[0],
+                    w.A[2] * cx + (w.A[3] - 1.0) * cy + w.t[1]};
+
+    for (int iter = 0; iter < 18; ++iter) {
         double H[36];
         double g[6];
         std::fill(H, H + 36, 0.0);
         std::fill(g, g + 6, 0.0);
         long long n = 0;
         for (int y = 2; y < ref.h - 2; y += stride) {
+            double dy = y - cy;
             for (int x = 2; x < ref.w - 2; x += stride) {
+                double dx = x - cx;
+                double qx = x + tc[0] + S[0] * dx + S[1] * dy;
+                double qy = y + tc[1] + S[2] * dx + S[3] * dy;
+                if (!(qx >= 1.0 && qy >= 1.0 && qx <= frame.w - 2.0 && qy <= frame.h - 2.0)) continue;
                 float v, gx, gy;
-                if (!warpSample(frame, x, y, w, v, gx, gy)) continue;
+                sampleBilinearGrad(frame, (float)qx, (float)qy, v, gx, gy, true);
                 double r = v - ref.at(x, y);
                 double wt = huberWeight(r, huberDelta);
-                double J[6] = {gx * x, gx * y, gx, gy * x, gy * y, gy};
+                double J[6] = {gx * dx, gx * dy, gy * dx, gy * dy, gx, gy};
                 for (int i = 0; i < 6; ++i) {
                     double wji = wt * J[i];
                     g[i] += wji * r;
@@ -149,50 +161,46 @@ double optimizeAffineLevel(const FloatImage& ref, const FloatImage& frame, Affin
             }
         }
         if (n < 200) break;
-        // Weak prior on the non-translation terms (A toward identity) for flat or ambiguous scenes.
-        double lam = std::max(1e-3, 1e-4 * (H[0] + H[7] + H[21] + H[28]) * 0.25);
-        const int aIdx[4] = {0, 1, 3, 4};
-        const double aCur[4] = {w.A[0], w.A[1], w.A[2], w.A[3]};
-        const double aPrior[4] = {1.0, 0.0, 0.0, 1.0};
+        // Weak prior pulling the linear deformation S toward zero (A toward identity); it never
+        // acts on the centre translation, which is what alignment must recover accurately.
+        double lam = std::max(1.0, 1e-3 * 0.25 * (H[0] + H[7] + H[21] + H[28]));
         for (int k = 0; k < 4; ++k) {
-            int idx = aIdx[k];
-            H[idx * 6 + idx] += lam;
-            g[idx] += lam * (aCur[k] - aPrior[k]);
+            H[k * 6 + k] += lam;
+            g[k] += lam * S[k];
         }
-        // Tiny Levenberg damping for numerical safety.
         double trace = 0.0;
         for (int i = 0; i < 6; ++i) trace += H[i * 6 + i];
-        for (int i = 0; i < 6; ++i) H[i * 6 + i] += 1e-7 * trace + 1e-9;
+        for (int i = 0; i < 6; ++i) H[i * 6 + i] += 1e-8 * trace + 1e-10;
 
         double rhs[6];
         for (int i = 0; i < 6; ++i) rhs[i] = -g[i];
         if (!solveLinear(H, rhs, 6)) break;
-
-        double maxT = 0.0;
-        double maxA = 0.0;
-        for (int i = 0; i < 6; ++i) {
-            if (!std::isfinite(rhs[i])) {
-                rhs[i] = 0.0;
-            }
+        for (double& v : rhs) {
+            if (!std::isfinite(v)) v = 0.0;
         }
-        maxA = std::max(std::max(std::fabs(rhs[0]), std::fabs(rhs[1])),
-                        std::max(std::fabs(rhs[3]), std::fabs(rhs[4])));
-        maxT = std::max(std::fabs(rhs[2]), std::fabs(rhs[5]));
-        double scale = 1.0;
-        if (maxT > 3.0) scale = std::min(scale, 3.0 / maxT);
-        if (maxA > 0.03) scale = std::min(scale, 0.03 / maxA);
-        w.A[0] += rhs[0] * scale;
-        w.A[1] += rhs[1] * scale;
-        w.A[2] += rhs[3] * scale;
-        w.A[3] += rhs[4] * scale;
-        w.t[0] += rhs[2] * scale;
-        w.t[1] += rhs[5] * scale;
+        double maxS = std::max(std::max(std::fabs(rhs[0]), std::fabs(rhs[1])),
+                               std::max(std::fabs(rhs[2]), std::fabs(rhs[3])));
+        double maxT = std::max(std::fabs(rhs[4]), std::fabs(rhs[5]));
+        double stepScale = 1.0;
+        if (maxT > 2.0) stepScale = std::min(stepScale, 2.0 / maxT);
+        if (maxS > 0.02) stepScale = std::min(stepScale, 0.02 / maxS);
+        for (int k = 0; k < 4; ++k) S[k] += rhs[k] * stepScale;
+        tc[0] += rhs[4] * stepScale;
+        tc[1] += rhs[5] * stepScale;
 
-        double stepT = std::hypot(rhs[2] * scale, rhs[5] * scale);
-        double stepA = maxA * scale;
-        if (stepT < 1e-3 && stepA < 1e-5) break;
+        if (maxT * stepScale < 1e-3 && maxS * stepScale < 1e-5) break;
     }
-    return pearsonAtLevel(ref, frame, w, stride, lastRms);
+
+    w.A[0] = 1.0 + S[0];
+    w.A[1] = S[1];
+    w.A[2] = S[2];
+    w.A[3] = 1.0 + S[3];
+    w.t[0] = tc[0] - (S[0] * cx + S[1] * cy);
+    w.t[1] = tc[1] - (S[2] * cx + S[3] * cy);
+
+    double rms = 1.0;
+    pearsonAtLevel(ref, frame, w, stride, rms);
+    return 0.0;
 }
 
 void computeGridGeometry(const GuideRoi& roi, int gw, int gh, int& tileSize, int& nx, int& ny,

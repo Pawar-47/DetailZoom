@@ -208,8 +208,8 @@ def run_case(cli: Path, case_dir: Path, artifact_dir: Path) -> dict:
     metrics["psnrChromaBaseline"] = round(psnr_chroma(baseline, gt), 4)
     metrics["psnrChromaRecon"] = round(psnr_chroma(recon, gt), 4)
     metrics["gainChromaPsnr"] = round(metrics["psnrChromaRecon"] - metrics["psnrChromaBaseline"], 4)
-    for key in ("tone.gain", "debug.toneprepGain", "debug.baselineLinearMean", "debug.baselineGain",
-                "debug.reconLinearMean", "debug.lumaP995"):
+    for key in ("tone.gain", "debug.toneprepGain", "debug.baselineLinearMean", "debug.baselineOutMean",
+                "debug.baselineGain", "debug.reconLinearMean", "debug.lumaP995"):
         if key in result:
             metrics["diag." + key] = result[key]
 

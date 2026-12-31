@@ -239,6 +239,20 @@ void fillChromaHoles(FloatImage& img, const std::vector<uint8_t>& hasData, int i
 
 float clampScaleGain(float gain) { return std::max(0.05f, std::min(64.0f, gain)); }
 
+float sampleVectorBilinear(const std::vector<float>& data, int w, int h, float x, float y) {
+    x = std::max(0.0f, std::min((float)(w - 1), x));
+    y = std::max(0.0f, std::min((float)(h - 1), y));
+    int x0 = (int)std::floor(x);
+    int y0 = (int)std::floor(y);
+    int x1 = std::min(x0 + 1, w - 1);
+    int y1 = std::min(y0 + 1, h - 1);
+    float fx = x - x0;
+    float fy = y - y0;
+    float top = data[(size_t)y0 * w + x0] + (data[(size_t)y0 * w + x1] - data[(size_t)y0 * w + x0]) * fx;
+    float bot = data[(size_t)y1 * w + x0] + (data[(size_t)y1 * w + x1] - data[(size_t)y1 * w + x0]) * fx;
+    return top + (bot - top) * fy;
+}
+
 void rawBoundsForFrame(const FrameWarp& warp, const Job& job, int frameW, int frameH, int& x0, int& y0,
                        int& x1, int& y1) {
     double refMinX = (job.cropX - 0.5 - 0.5) * 0.5;
@@ -383,6 +397,8 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
     int cachedRowStart = std::numeric_limits<int>::min();
     double debugLinearSum = 0.0;
     long long debugLinearCount = 0;
+    double debugOutSum = 0.0;
+    long long debugOutCount = 0;
 
     for (int v = 0; v < outH; ++v) {
         double cy = (v + 0.5) / geo.sy - 0.5;
@@ -428,6 +444,10 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
             float r = toneCurveSrgb(rgb[0], tone.gain);
             float g = toneCurveSrgb(rgb[1], tone.gain);
             float b = toneCurveSrgb(rgb[2], tone.gain);
+            if (((u + v) & 31) == 0) {
+                debugOutSum += (clamp01(r) + clamp01(g) + clamp01(b)) / 3.0;
+                ++debugOutCount;
+            }
             writePixelRgb(img, idx, r, g, b);
         }
         if ((v & 63) == 0) {
@@ -438,6 +458,7 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
     reportProgress(progress, "Building original baseline", 0.98f);
     if (diag) {
         diag->add("debug.baselineLinearMean", debugLinearCount ? debugLinearSum / debugLinearCount : 0.0, 6);
+        diag->add("debug.baselineOutMean", debugOutCount ? debugOutSum / debugOutCount : 0.0, 6);
         diag->add("debug.baselineGain", tone.gain, 6);
     }
     return writeRgba(outPath, img);
@@ -845,6 +866,76 @@ bool fuseYuv(const Job& job, const YuvFrameData& refYuv, const FloatImage& refGu
     fallbackY = FloatImage();
     wY.clear();
     wY.shrink_to_fit();
+
+    // Iterative back-projection: re-assert every reliable observed frame sample against the
+    // current HR estimate. This recovers high-frequency content that the wide bilinear splat
+    // kernel and edge-preserving regulariser attenuate, using only real observed samples
+    // (outliers are gated against the reference and down-weighted by tile confidence).
+    for (int iter = 0; iter < 3; ++iter) {
+        std::vector<float> delta(n, 0.0f);
+        std::vector<float> deltaW(n, 0.0f);
+        for (size_t fi = 0; fi < frames.size(); ++fi) {
+            const FusionFrame& ff = frames[fi];
+            const JobFrame& spec = job.frames[ff.jobIndex];
+            YuvFrameData frameYuv;
+            if (!loadYuvFrame(spec.file, spec.width, spec.height, frameYuv)) continue;
+            int bx0, by0, bx1, by1;
+            yuvBoundsForFrame(ff.warp, job, frameYuv.w, frameYuv.h, bx0, by0, bx1, by1);
+            const double gateScaleY = std::max(0.03, ff.noiseSigma * 3.0);
+            for (int y = by0; y < by1; ++y) {
+                for (int x = bx0; x < bx1; ++x) {
+                    double pgx, pgy;
+                    ff.warp.invertPoint(x, y, pgx, pgy);
+                    double u = (pgx - cropOriginX) * geo.sx - 0.5;
+                    double vv = (pgy - cropOriginY) * geo.sy - 0.5;
+                    if (u < -1.0 || vv < -1.0 || u >= outW || vv >= outH) continue;
+                    float tw = 1.0f;
+                    if (ff.warp.flow.valid) {
+                        double dx, dy, wgt;
+                        ff.warp.flow.sample(pgx, pgy, dx, dy, wgt);
+                        tw = (float)wgt;
+                    }
+                    if (tw <= 0.02f) continue;
+                    float observed = frameYuv.y[(size_t)y * frameYuv.w + x] / 255.0f;
+                    float gate = 1.0f;
+                    if (!ff.isReference) {
+                        float expected = sampleBilinear(refGuide, (float)pgx, (float)pgy, true);
+                        double diff = std::fabs((double)observed - expected);
+                        gate = (float)(1.0 / (1.0 + (diff / gateScaleY) * (diff / gateScaleY)));
+                    }
+                    float wt = (float)(ff.weight * tw * gate);
+                    if (wt <= 8e-4f) continue;
+                    float predicted = sampleVectorBilinear(accY, outW, outH, (float)u, (float)vv);
+                    float residual = std::max(-0.20f, std::min(0.20f, observed - predicted));
+                    int x0h = (int)std::floor(u);
+                    int y0h = (int)std::floor(vv);
+                    float fx = (float)(u - x0h);
+                    float fy = (float)(vv - y0h);
+                    for (int hy = 0; hy < 2; ++hy) {
+                        int iy = y0h + hy;
+                        if (iy < 0 || iy >= outH) continue;
+                        float wy = hy ? fy : (1.0f - fy);
+                        for (int hx = 0; hx < 2; ++hx) {
+                            int ix = x0h + hx;
+                            if (ix < 0 || ix >= outW) continue;
+                            float bil = (hx ? fx : (1.0f - fx)) * wy;
+                            if (bil <= 1e-5f) continue;
+                            size_t idx = (size_t)iy * outW + ix;
+                            delta[idx] += residual * wt * bil;
+                            deltaW[idx] += wt * bil;
+                        }
+                    }
+                }
+            }
+        }
+        const float beta = 0.55f;
+        for (size_t i = 0; i < n; ++i) {
+            if (deltaW[i] > 1e-4f) {
+                accY[i] = std::max(0.0f, std::min(1.0f, accY[i] + beta * delta[i] / deltaW[i]));
+            }
+        }
+        reportProgress(progress, "Refining with observed samples", 0.55f + 0.05f * (iter + 1));
+    }
 
     // Chroma fill and guided upsample.
     reportProgress(progress, "Upsampling colour", 0.60f);

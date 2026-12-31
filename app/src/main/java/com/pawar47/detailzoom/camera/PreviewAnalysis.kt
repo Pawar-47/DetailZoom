@@ -253,8 +253,3 @@ class SubjectTracker {
         return TrackResult(false, lastX, lastY, max(0f, bestScore))
     }
 }
-
-/** Downsample a snapshot's luminance for analysis without retaining large bitmaps. */
-fun GrayFrame.Companion.fromLuma(w: Int, h: Int, luma: FloatArray): GrayFrame = GrayFrame(w, h, luma)
-
-fun distanceNormalized(x0: Float, y0: Float, x1: Float, y1: Float): Float = hypot(x1 - x0, y1 - y0)
