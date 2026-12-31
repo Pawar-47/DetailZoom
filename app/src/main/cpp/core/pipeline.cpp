@@ -230,6 +230,17 @@ static ProcessOutcome runPipelineImpl(const std::string& jobPath, const Progress
                     return finish();
                 }
                 cal = makeRawCalibration(refSpec, refRaw);
+                outcome.diag.add("debug.calWbR", cal.wb[0], 5);
+                outcome.diag.add("debug.calWbG", cal.wb[1], 5);
+                outcome.diag.add("debug.calWbB", cal.wb[2], 5);
+                outcome.diag.add("debug.calBlackR", cal.black[0], 2);
+                outcome.diag.add("debug.calBlackG", cal.black[1], 2);
+                outcome.diag.add("debug.calBlackB", cal.black[2], 2);
+                outcome.diag.add("debug.calWhite", cal.white, 2);
+                outcome.diag.add("debug.calCfa", cal.cfa);
+                outcome.diag.add("debug.calCcm0", cal.ccm[0], 4);
+                outcome.diag.add("debug.calCcm4", cal.ccm[4], 4);
+                outcome.diag.add("debug.calCcm8", cal.ccm[8], 4);
                 if (!extractRawGuide(refRaw, cal, refGuide)) {
                     outcome.error = "Cannot extract reference guide";
                     outcome.diag.add("status", "error");

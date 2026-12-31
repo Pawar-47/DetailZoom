@@ -401,6 +401,19 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
     long long debugOutCount = 0;
     double preSum[3] = {0.0, 0.0, 0.0};
     double outSum[3] = {0.0, 0.0, 0.0};
+    double weightSumCheck = 0.0;
+    long long weightCount = 0;
+    // Independent full-frame raw-grid mean (stride 3) to compare against the interpolated result.
+    double rawGridLumaSum = 0.0;
+    long long rawGridCount = 0;
+    for (int y = 1; y < job.cropH; y += 3) {
+        for (int x = 1; x < job.cropW; x += 3) {
+            int c = cfaColor(cal.cfa, job.cropX + x, job.cropY + y);
+            float v = rawNormalizedAt(refRaw, cal, job.cropX + x, job.cropY + y) * (float)cal.wb[c];
+            rawGridLumaSum += v;
+            ++rawGridCount;
+        }
+    }
 
     for (int v = 0; v < outH; ++v) {
         double cy = (v + 0.5) / geo.sy - 0.5;
@@ -437,11 +450,13 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
                 int cxj = std::max(0, std::min(cacheW - 1, ix - 1 + j));
                 float wx = cubicCatmullRom(fx - (j - 1));
                 float w = wx * wy[j];
+                weightSumCheck += w;
                 const float* src = &rowCache[j][(size_t)cxj * 3];
                 rgb[0] += w * src[0];
                 rgb[1] += w * src[1];
                 rgb[2] += w * src[2];
             }
+            ++weightCount;
             size_t idx = (size_t)v * outW + u;
             preSum[0] += rgb[0];
             preSum[1] += rgb[1];
@@ -466,6 +481,8 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
         diag->add("debug.baselineLinearMean", debugLinearCount ? debugLinearSum / debugLinearCount : 0.0, 6);
         diag->add("debug.baselineOutMean", debugOutCount ? debugOutSum / debugOutCount : 0.0, 6);
         diag->add("debug.baselineGain", tone.gain, 6);
+        diag->add("debug.baselineRawGridMean", rawGridCount ? rawGridLumaSum / rawGridCount : 0.0, 6);
+        diag->add("debug.baselineWeightSum", weightCount ? weightSumCheck / weightCount : 0.0, 6);
         if (debugOutCount > 0) {
             diag->add("debug.baselinePreR", preSum[0] / debugOutCount, 6);
             diag->add("debug.baselinePreG", preSum[1] / debugOutCount, 6);

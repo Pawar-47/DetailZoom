@@ -213,9 +213,25 @@ def run_case(cli: Path, case_dir: Path, artifact_dir: Path) -> dict:
                 "debug.baselinePreR", "debug.baselinePreG", "debug.baselinePreB",
                 "debug.baselineOutR", "debug.baselineOutG", "debug.baselineOutB",
                 "debug.reconPreR", "debug.reconPreG", "debug.reconPreB",
-                "debug.reconOutR", "debug.reconOutG", "debug.reconOutB"):
+                "debug.reconOutR", "debug.reconOutG", "debug.reconOutB",
+                "debug.baselineRawGridMean", "debug.baselineWeightSum",
+                "debug.calWbR", "debug.calWbG", "debug.calWbB", "debug.calBlackR", "debug.calBlackG",
+                "debug.calBlackB", "debug.calWhite", "debug.calCfa", "debug.calCcm0", "debug.calCcm4",
+                "debug.calCcm8"):
         if key in result:
             metrics["diag." + key] = result[key]
+    if meta.get("linearScene"):
+        lin = gen.srgb_to_linear(gt)
+        metrics["gtLinearMean"] = round(float(np.mean(lin)), 4)
+        metrics["gtLinearR"] = round(float(np.mean(lin[..., 0])), 4)
+        metrics["gtLinearG"] = round(float(np.mean(lin[..., 1])), 4)
+        metrics["gtLinearB"] = round(float(np.mean(lin[..., 2])), 4)
+    metrics["meanBaseR"] = round(float(np.mean(baseline[..., 0])), 4)
+    metrics["meanBaseG"] = round(float(np.mean(baseline[..., 1])), 4)
+    metrics["meanBaseB"] = round(float(np.mean(baseline[..., 2])), 4)
+    metrics["meanReconR"] = round(float(np.mean(recon[..., 0])), 4)
+    metrics["meanReconG"] = round(float(np.mean(recon[..., 1])), 4)
+    metrics["meanReconB"] = round(float(np.mean(recon[..., 2])), 4)
 
     # Alignment accuracy gate for sub-pixel cases (both RAW and YUV paths).
     if not meta["fixedZeroShift"] and not meta["singleFrame"]:
@@ -348,6 +364,12 @@ def main() -> int:
         for m in debug_metrics:
             pairs = ", ".join(f"{k[5:]}={v}" for k, v in m.items() if k.startswith("diag."))
             lines.append(f"- {m['name']}: {pairs}")
+            extra = ", ".join(
+                f"{k}={m[k]}" for k in ("gtLinearMean", "gtLinearR", "gtLinearG", "gtLinearB",
+                                        "meanBaseR", "meanBaseG", "meanBaseB",
+                                        "meanReconR", "meanReconG", "meanReconB") if k in m)
+            if extra:
+                lines.append(f"  - channel/linear: {extra}")
         lines.append("")
         for m in metrics:
             if m.get("name") in ("raw_static", "yuv_static") and "alignmentChecks" in m:
