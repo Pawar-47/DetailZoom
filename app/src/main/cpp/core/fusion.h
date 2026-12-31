@@ -33,7 +33,7 @@ float computeRawToneGain(const Job& job, const RawFrameData& refRaw, const RawCa
 
 bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCalibration& cal,
                          const OutputGeometry& geo, const ToneParams& tone, const std::string& outPath,
-                         const std::string& mode, const ProgressFn& progress);
+                         const std::string& mode, const ProgressFn& progress, Diag* diag = nullptr);
 
 bool generateYuvBaseline(const Job& job, const YuvFrameData& refYuv, const FloatImage& refGuide,
                          const OutputGeometry& geo, const std::string& outPath, const std::string& mode,

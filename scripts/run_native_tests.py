@@ -208,6 +208,10 @@ def run_case(cli: Path, case_dir: Path, artifact_dir: Path) -> dict:
     metrics["psnrChromaBaseline"] = round(psnr_chroma(baseline, gt), 4)
     metrics["psnrChromaRecon"] = round(psnr_chroma(recon, gt), 4)
     metrics["gainChromaPsnr"] = round(metrics["psnrChromaRecon"] - metrics["psnrChromaBaseline"], 4)
+    for key in ("tone.gain", "debug.toneprepGain", "debug.baselineLinearMean", "debug.baselineGain",
+                "debug.reconLinearMean", "debug.lumaP995"):
+        if key in result:
+            metrics["diag." + key] = result[key]
 
     # Alignment accuracy gate for sub-pixel cases (both RAW and YUV paths).
     if not meta["fixedZeroShift"] and not meta["singleFrame"]:
@@ -313,14 +317,15 @@ def main() -> int:
         print(json.dumps({k: v for k, v in m.items() if k not in ("stdout",)}, indent=2), flush=True)
 
     lines = ["# Native reconstruction synthetic test report", "", "All results below were produced by running the C++ engine on generated synthetic bursts.", ""]
-    lines.append("| Case | Class | PSNR baseline | PSNR recon | ΔPSNR | SSIM baseline | SSIM recon | ΔSSIM | Frames | Alignment err px | Result |")
-    lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+    lines.append("| Case | Class | PSNR base | PSNR recon | ΔPSNR | ΔLumaPSNR | ΔChromaPSNR | SSIM base | SSIM recon | ΔSSIM | Frames | Align err px | Result |")
+    lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
     for m in metrics:
         if m.get("failed") or "psnrBaseline" not in m:
-            lines.append(f"| {m['name']} | - | - | - | - | - | - | - | - | - | FAIL: {m.get('reason','')} |")
+            lines.append(f"| {m['name']} | - | - | - | - | - | - | - | - | - | - | - | FAIL: {m.get('reason','')} |")
             continue
         lines.append(
             f"| {m['name']} | {m['class']} | {m['psnrBaseline']:.2f} | {m['psnrRecon']:.2f} | {m['gainPsnr']:+.2f} | "
+            f"{m.get('gainLumaPsnr', 0):+.2f} | {m.get('gainChromaPsnr', 0):+.2f} | "
             f"{m['ssimBaseline']:.4f} | {m['ssimRecon']:.4f} | {m['gainSsim']:+.4f} | {m['framesUsed']} | "
             f"{m.get('alignmentMaxErrorPx', float('nan')):.3f} | {'PASS' if m['passed'] else 'FAIL: ' + m.get('reason','')} |"
         )
@@ -329,6 +334,17 @@ def main() -> int:
         lines.append("")
         lines.append("Moving-object ghost gate: ghost-region MAE vs ground truth — " +
                      ", ".join(f"{g['name']}: baseline {g['ghostMaeBaseline']:.4f}, recon {g['ghostMaeRecon']:.4f}" for g in ghost))
+    debug_metrics = [m for m in metrics if any(k.startswith("diag.") for k in m)]
+    if debug_metrics:
+        lines.append("")
+        lines.append("Tone/linear diagnostics:")
+        for m in debug_metrics:
+            pairs = ", ".join(f"{k[5:]}={v}" for k, v in m.items() if k.startswith("diag."))
+            lines.append(f"- {m['name']}: {pairs}")
+        lines.append("")
+        for m in metrics:
+            if m.get("name") in ("raw_static", "yuv_static") and "alignmentChecks" in m:
+                lines.append(f"- {m['name']} alignment checks: refShift={m.get('refShift')} checks={m['alignmentChecks']}")
     lines += ["", "Artifacts: `ci-out/native-artifacts/*.png` (1:1 centre crops, GT | baseline | MFSR | final), full per-case result.txt files."]
     Path(args.report).parent.mkdir(parents=True, exist_ok=True)
     Path(args.report).write_text("\n".join(lines) + "\n")

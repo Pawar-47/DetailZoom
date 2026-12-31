@@ -1,6 +1,7 @@
 #include "pipeline.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <new>
 
@@ -118,14 +119,14 @@ bool evaluateFrameGuide(const Job& job, int frameIndex, const std::string& forma
 
 } // namespace
 
-ProcessOutcome runPipeline(const std::string& jobPath, const ProgressFn& progress) {
+static ProcessOutcome runPipelineImpl(const std::string& jobPath, const ProgressFn& progress) {
     ProcessOutcome outcome;
     std::string workDir = dirName(jobPath);
     auto finish = [&]() -> ProcessOutcome {
         outcome.diag.write(pathJoin(workDir, "result.txt"));
         return outcome;
     };
-    try {
+    {
         auto t0 = std::chrono::steady_clock::now();
         reportProgress(progress, "Preparing burst", 0.02f);
         Job job;
@@ -379,12 +380,13 @@ ProcessOutcome runPipeline(const std::string& jobPath, const ProgressFn& progres
         ToneParams tone;
         if (raw) {
             tone.gain = computeRawToneGain(job, refRaw, cal);
+            outcome.diag.add("debug.toneprepGain", tone.gain, 6);
         }
         const std::string baselinePath = pathJoin(workDir, "baseline.rgba");
         const std::string reconPath = pathJoin(workDir, "recon.rgba");
         const std::string finalPath = pathJoin(workDir, "final.rgba");
         bool baselineOk = raw ? generateRawBaseline(job, refRaw, cal, geo, tone, baselinePath, job.mode,
-                                                    mapProgress(progress, 0.30f, 0.42f))
+                                                    mapProgress(progress, 0.30f, 0.42f), &outcome.diag)
                               : generateYuvBaseline(job, refYuv, refGuide, geo, baselinePath, job.mode,
                                                     mapProgress(progress, 0.30f, 0.42f));
         if (!baselineOk) {
@@ -420,10 +422,9 @@ ProcessOutcome runPipeline(const std::string& jobPath, const ProgressFn& progres
         }
 
         double coverage = 0.0;
-        try {
-            coverage = std::stod(outcome.diag.get("fusion.coverage", "0"));
-        } catch (...) {
-            coverage = 0.0;
+        {
+            std::string covText = outcome.diag.get("fusion.coverage", "0");
+            coverage = std::strtod(covText.c_str(), nullptr);
         }
         std::string klass;
         if (used < 2) {
@@ -484,25 +485,41 @@ ProcessOutcome runPipeline(const std::string& jobPath, const ProgressFn& progres
         outcome.ok = true;
         reportProgress(progress, "Done", 1.0f);
         return finish();
+    }
+}
+
+ProcessOutcome runPipeline(const std::string& jobPath, const ProgressFn& progress) {
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+    try {
+        return runPipelineImpl(jobPath, progress);
     } catch (const std::bad_alloc&) {
+        ProcessOutcome outcome;
         outcome.ok = false;
         outcome.error = "Out of memory during reconstruction";
         outcome.diag.add("status", "error");
         outcome.diag.add("error", outcome.error);
-        return finish();
+        outcome.diag.write(pathJoin(dirName(jobPath), "result.txt"));
+        return outcome;
     } catch (const std::exception& e) {
+        ProcessOutcome outcome;
         outcome.ok = false;
         outcome.error = std::string("Processing exception: ") + e.what();
         outcome.diag.add("status", "error");
         outcome.diag.add("error", outcome.error);
-        return finish();
+        outcome.diag.write(pathJoin(dirName(jobPath), "result.txt"));
+        return outcome;
     } catch (...) {
+        ProcessOutcome outcome;
         outcome.ok = false;
         outcome.error = "Unknown processing error";
         outcome.diag.add("status", "error");
         outcome.diag.add("error", outcome.error);
-        return finish();
+        outcome.diag.write(pathJoin(dirName(jobPath), "result.txt"));
+        return outcome;
     }
+#else
+    return runPipelineImpl(jobPath, progress);
+#endif
 }
 
 } // namespace dz

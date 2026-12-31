@@ -1,5 +1,7 @@
 #include "job.h"
 
+#include <cerrno>
+#include <cstdlib>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -18,38 +20,71 @@ std::string trim(const std::string& s) {
 
 std::vector<double> splitDoubles(const std::string& value) {
     std::vector<double> out;
-    std::stringstream ss(value);
-    std::string item;
-    while (std::getline(ss, item, ',')) {
-        try {
-            out.push_back(std::stod(trim(item)));
-        } catch (...) {
-            out.push_back(0.0);
-        }
+    size_t start = 0;
+    while (start <= value.size()) {
+        size_t comma = value.find(',', start);
+        std::string item = trim(value.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
+        char* end = nullptr;
+        double v = std::strtod(item.c_str(), &end);
+        out.push_back((end && end != item.c_str() && std::isfinite(v)) ? v : 0.0);
+        if (comma == std::string::npos) break;
+        start = comma + 1;
     }
     return out;
 }
 
-bool parseInt(const std::map<std::string, std::string>& kv, const std::string& key, int& out) {
+bool parseLong(const std::map<std::string, std::string>& kv, const std::string& key, long long& out) {
     auto it = kv.find(key);
     if (it == kv.end()) return false;
-    try {
-        out = std::stoi(it->second);
-        return true;
-    } catch (...) {
-        return false;
-    }
+    const std::string& s = it->second;
+    if (s.empty()) return false;
+    char* end = nullptr;
+    errno = 0;
+    long long v = std::strtoll(s.c_str(), &end, 10);
+    if (errno != 0 || end == s.c_str() || *end != '\0') return false;
+    out = v;
+    return true;
+}
+
+bool parseInt(const std::map<std::string, std::string>& kv, const std::string& key, int& out) {
+    long long v = 0;
+    if (!parseLong(kv, key, v)) return false;
+    if (v < -2000000000LL || v > 2000000000LL) return false;
+    out = (int)v;
+    return true;
 }
 
 bool parseDoubleValue(const std::map<std::string, std::string>& kv, const std::string& key, double& out) {
     auto it = kv.find(key);
     if (it == kv.end()) return false;
-    try {
-        out = std::stod(it->second);
-        return std::isfinite(out);
-    } catch (...) {
-        return false;
-    }
+    const std::string& s = it->second;
+    if (s.empty()) return false;
+    char* end = nullptr;
+    errno = 0;
+    double v = std::strtod(s.c_str(), &end);
+    if (errno != 0 || end == s.c_str() || *end != '\0' || !std::isfinite(v)) return false;
+    out = v;
+    return true;
+}
+
+bool parseStringInt(const std::string& s, int& out) {
+    if (s.empty()) return false;
+    char* end = nullptr;
+    errno = 0;
+    long v = std::strtol(s.c_str(), &end, 10);
+    if (errno != 0 || end == s.c_str() || *end != '\0') return false;
+    out = (int)v;
+    return true;
+}
+
+bool parseStringLong(const std::string& s, long long& out) {
+    if (s.empty()) return false;
+    char* end = nullptr;
+    errno = 0;
+    long long v = std::strtoll(s.c_str(), &end, 10);
+    if (errno != 0 || end == s.c_str() || *end != '\0') return false;
+    out = v;
+    return true;
 }
 
 } // namespace
@@ -92,10 +127,7 @@ bool parseJobFile(const std::string& path, Job& job, std::string& error) {
             return it == kv.end() ? "" : it->second;
         };
         f.file = get("file");
-        try {
-            f.width = std::stoi(get("width"));
-            f.height = std::stoi(get("height"));
-        } catch (...) {
+        if (!parseStringInt(get("width"), f.width) || !parseStringInt(get("height"), f.height)) {
             error = "Frame " + std::to_string(i) + " has invalid dimensions";
             return false;
         }
@@ -103,11 +135,8 @@ bool parseJobFile(const std::string& path, Job& job, std::string& error) {
             error = "Frame " + std::to_string(i) + " is incomplete";
             return false;
         }
-        try {
-            if (!get("timestamp").empty()) f.timestampNs = std::stoll(get("timestamp"));
-        } catch (...) {
-            f.timestampNs = 0;
-        }
+        long long ts = 0;
+        if (parseStringLong(get("timestamp"), ts)) f.timestampNs = (int64_t)ts;
         auto doubles = [&](const std::string& suffix, std::initializer_list<double> defaults) {
             std::vector<double> v = splitDoubles(get(suffix));
             std::vector<double> out(defaults);
@@ -144,10 +173,6 @@ bool parseJobFile(const std::string& path, Job& job, std::string& error) {
 
     if (job.format != "raw" && job.format != "yuv") {
         error = "Unsupported frame format: " + job.format;
-        return false;
-    }
-    if (job.frames[0].width <= 0 || job.frames[0].height <= 0) {
-        error = "Invalid frame dimensions";
         return false;
     }
     for (const auto& f : job.frames) {

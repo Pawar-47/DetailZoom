@@ -374,13 +374,15 @@ float computeRawToneGain(const Job& job, const RawFrameData& refRaw, const RawCa
 
 bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCalibration& cal,
                          const OutputGeometry& geo, const ToneParams& tone, const std::string& outPath,
-                         const std::string& mode, const ProgressFn& progress) {
+                         const std::string& mode, const ProgressFn& progress, Diag* diag) {
     const int outW = geo.outW, outH = geo.outH;
     RgbaImage img(outW, outH);
     const int cacheW = job.cropW;
     std::vector<float> rowCache[4];
     for (auto& rc : rowCache) rc.assign((size_t)cacheW * 3, 0.0f);
     int cachedRowStart = std::numeric_limits<int>::min();
+    double debugLinearSum = 0.0;
+    long long debugLinearCount = 0;
 
     for (int v = 0; v < outH; ++v) {
         double cy = (v + 0.5) / geo.sy - 0.5;
@@ -396,6 +398,10 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
                     float rgb[3];
                     sampleRawDemosaicLinear(refRaw, cal, job.cropX + sxi, job.cropY + syi, rgb);
                     applyCcm(cal, rgb);
+                    if (((sxi + syi) & 31) == 0) {
+                        debugLinearSum += 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
+                        ++debugLinearCount;
+                    }
                     dst[ix * 3 + 0] = rgb[0];
                     dst[ix * 3 + 1] = rgb[1];
                     dst[ix * 3 + 2] = rgb[2];
@@ -430,6 +436,10 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
     }
     finishRawRgba(img, cal, mode, 0.0f); // baseline is not artificially enhanced
     reportProgress(progress, "Building original baseline", 0.98f);
+    if (diag) {
+        diag->add("debug.baselineLinearMean", debugLinearCount ? debugLinearSum / debugLinearCount : 0.0, 6);
+        diag->add("debug.baselineGain", tone.gain, 6);
+    }
     return writeRgba(outPath, img);
 }
 
@@ -637,6 +647,16 @@ bool fuseRaw(const Job& job, const RawCalibration& cal, const RawFrameData& refR
     float gain = fixedToneGain > 0.0f ? clampScaleGain(fixedToneGain)
                                       : clampScaleGain(0.82f / std::max(1e-4f, p995));
     diag.add("tone.gain", gain);
+    {
+        double sum = 0.0;
+        long long cnt = 0;
+        for (size_t i = 0; i < n; i += 64) {
+            sum += 0.2126f * accR[i] + 0.7152f * accG[i] + 0.0722f * accB[i];
+            ++cnt;
+        }
+        diag.add("debug.reconLinearMean", cnt ? sum / cnt : 0.0, 6);
+        diag.add("debug.lumaP995", p995, 6);
+    }
 
     reportProgress(progress, "Rendering photograph", 0.78f);
     RgbaImage img(outW, outH);

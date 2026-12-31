@@ -177,11 +177,13 @@ bool phaseCorrelationShift(const FloatImage& ref, const FloatImage& frame, doubl
     if (px > n / 2.0) px -= n;
     if (py > n / 2.0) py -= n;
 
-    // Scale from phase-correlation image pixels back to guide pixels.
+    // F_ref * conj(F_frame) peaks at -d when frame content is shifted by +d (DFT sign
+    // convention: forward e^{-i...}, inverse e^{+i...}). Our warp convention uses q = p + d,
+    // so negate the peak here.
     float sx = (float)ref.w / pw;
     float sy = (float)ref.h / ph;
-    dx = px * sx;
-    dy = py * sy;
+    dx = -px * sx;
+    dy = -py * sy;
 
     // Confidence: distance of peak from correlation background, normalized.
     double var = 0.0;

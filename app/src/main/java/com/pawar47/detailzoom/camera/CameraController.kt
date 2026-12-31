@@ -287,15 +287,15 @@ class CameraController(
             if (!openedHasAf) return@post
             val active = openedActive
             val crop = ZoomMath.cropRect(
-                active.left, active.top, active.width, active.height,
+                active.left, active.top, active.width(), active.height(),
                 zoomWithinLens, biasX, biasY
             )
             val fx = (crop[0] + nx.coerceIn(0f, 1f) * crop[2]).toInt()
             val fy = (crop[1] + ny.coerceIn(0f, 1f) * crop[3]).toInt()
             val halfW = max(30, crop[2] / 12)
             val halfH = max(30, crop[3] / 12)
-            val left = (fx - halfW).coerceIn(active.left, max(active.left, active.left + active.width - 2 * halfW))
-            val top = (fy - halfH).coerceIn(active.top, max(active.top, active.top + active.height - 2 * halfH))
+            val left = (fx - halfW).coerceIn(active.left, max(active.left, active.left + active.width() - 2 * halfW))
+            val top = (fy - halfH).coerceIn(active.top, max(active.top, active.top + active.height() - 2 * halfH))
             val rect = arrayOf(MeteringRectangle(Rect(left, top, left + 2 * halfW, top + 2 * halfH), 1000))
             try {
                 builder.set(CaptureRequest.CONTROL_AF_REGIONS, rect)
@@ -519,7 +519,7 @@ class CameraController(
     }
 
     private fun choosePreviewSize(sizes: List<Size>): Size {
-        val targetAspect = openedActive.width.toFloat() / max(1, openedActive.height)
+        val targetAspect = openedActive.width().toFloat() / max(1, openedActive.height())
         val filtered = sizes.filter { it.width % 2 == 0 && it.height % 2 == 0 && it.width <= 1920 && it.height <= 1440 && it.width.toLong() * it.height <= 2_200_000 }
         val sameAspect = filtered.filter { abs(it.width.toFloat() / it.height - targetAspect) < 0.04f }
         return (sameAspect.maxByOrNull { it.width.toLong() * it.height } ?: filtered.minByOrNull { it.width.toLong() * it.height }
@@ -529,7 +529,7 @@ class CameraController(
     private fun chooseCaptureYuvSize(sizes: List<Size>, maxInputPixels: Int): Size? {
         val even = sizes.filter { it.width % 2 == 0 && it.height % 2 == 0 }
         if (even.isEmpty()) return null
-        val targetAspect = openedActive.width.toFloat() / max(1, openedActive.height)
+        val targetAspect = openedActive.width().toFloat() / max(1, openedActive.height())
         val underCap = even.filter { it.width.toLong() * it.height <= maxInputPixels && it.width.toLong() * it.height <= 12_500_000L }
         val pool = if (underCap.isNotEmpty()) underCap else even
         val sameAspect = pool.filter { abs(it.width.toFloat() / it.height - targetAspect) < 0.045f }
@@ -665,7 +665,7 @@ class CameraController(
     private fun applyCropToBuilder(builder: CaptureRequest.Builder) {
         val active = openedActive
         val crop = ZoomMath.cropRect(
-            active.left, active.top, active.width, active.height,
+            active.left, active.top, active.width(), active.height(),
             zoomWithinLens, biasX, biasY
         )
         builder.set(CaptureRequest.SCALER_CROP_REGION, Rect(crop[0], crop[1], crop[0] + crop[2], crop[1] + crop[3]))
