@@ -239,18 +239,15 @@ void fillChromaHoles(FloatImage& img, const std::vector<uint8_t>& hasData, int i
 
 float clampScaleGain(float gain) { return std::max(0.05f, std::min(64.0f, gain)); }
 
-// Photometric consistency weight against the reference sample. Differences within ~1 gate unit
-// (3 sigma) keep full weight so burst averaging still denoises; larger differences fall off
-// steeply so moving objects and occlusions cannot ghost into the reconstruction.
-inline float outlierGate(double q) {
-    double e = q * q - 1.0;
-    return e <= 0.0 ? 1.0f : (float)(1.0 / (1.0 + e * e));
+// Photometric consistency weight against the reference sample (q = difference / 3-sigma scale).
+// A quadratic core gently down-weights samples that disagree because of interpolation or noise;
+// a steep sixth-power tail rejects gross outliers (moving subjects, occlusions) decisively.
+inline float outlierGateSq(double q2) {
+    double t = q2 * 0.25;
+    return (float)(1.0 / (1.0 + q2 + t * t * t));
 }
 
-inline float outlierGateSq(double q2) {
-    double e = q2 - 1.0;
-    return e <= 0.0 ? 1.0f : (float)(1.0 / (1.0 + e * e));
-}
+inline float outlierGate(double q) { return outlierGateSq(q * q); }
 
 float sampleVectorBilinear(const std::vector<float>& data, int w, int h, float x, float y) {
     x = std::max(0.0f, std::min((float)(w - 1), x));
