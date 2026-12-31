@@ -44,8 +44,15 @@ jobs:
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
             echo "===== GRADLE FAILURE SUMMARY ====="
-            grep -n -E "^e: |error:|FAILURE:|What went wrong|Execution failed|Caused by:|> Task .* FAILED|Unresolved reference" gradle-build.log | head -n 160 || true
+            grep -n -E "^e: |error:|FAILURE:|What went wrong|Execution failed|Caused by:|> Task .* FAILED|Unresolved reference" gradle-build.log | head -n 120 | tee gradle-errors.txt || true
             echo "===== END SUMMARY ====="
+            if [ -f gradle-errors.txt ]; then
+              while IFS= read -r line; do
+                echo "::error title=Gradle failure::${line//%/%%}"
+              done < gradle-errors.txt
+            fi
+            echo "===== CONTEXT AFTER FIRST ERROR ====="
+            grep -n -A 6 -m 12 -E "^e: |error:|Execution failed|What went wrong" gradle-build.log | head -n 140 || true
           fi
           exit "$status"
 
@@ -95,6 +102,24 @@ jobs:
           python scripts/run_native_tests.py --cli native-tests/build/detailzoom_cli --generate \
             --work ci-out/synth --artifacts ci-out/native-artifacts --report ci-out/native-report.md
 
+      - name: Build with NCNN and run bundled model smoke test (CPU)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libvulkan-dev unzip >/dev/null
+          curl -fL --retry 3 -o /tmp/ncnn-linux.zip https://github.com/Tencent/ncnn/releases/download/20250503/ncnn-20250503-ubuntu-2404.zip
+          mkdir -p third_party/ncnn-linux
+          unzip -q /tmp/ncnn-linux.zip -d third_party/ncnn-linux
+          NCNN_CMAKE="$(find third_party/ncnn-linux -name ncnnConfig.cmake | head -n 1)"
+          echo "Found ncnnConfig at $NCNN_CMAKE"
+          NCNN_DIR="$(dirname "$NCNN_CMAKE")"
+          cmake -S native-tests -B native-tests/build-ncnn -DCMAKE_BUILD_TYPE=Release -DNCNN_DIR="$NCNN_DIR"
+          cmake --build native-tests/build-ncnn -j"$(nproc)"
+          mkdir -p ci-out/ai-smoke
+          native-tests/build-ncnn/detailzoom_ai_smoke \
+            app/src/main/assets/models/realesr-general-x4v3.param \
+            app/src/main/assets/models/realesr-general-x4v3.bin \
+            ci-out/ai-smoke | tee ci-out/ai-smoke/report.txt
+
       - name: Upload native test report and comparison crops
         if: always()
         uses: actions/upload-artifact@v4
@@ -104,5 +129,6 @@ jobs:
             ci-out/native-report.md
             ci-out/native-report.json
             ci-out/native-artifacts/**
+            ci-out/ai-smoke/**
           if-no-files-found: ignore
           retention-days: 30

@@ -61,6 +61,28 @@ double huberWeight(double r, double delta) {
     return a <= delta ? 1.0 : delta / a;
 }
 
+// Separable [1 2 1]/4 smoothing used only for alignment inputs. It suppresses sensor noise
+// (important for low-light bursts) without changing the geometric relationship between frames.
+FloatImage smoothForAlignment(const FloatImage& img) {
+    FloatImage tmp(img.w, img.h, 0.0f);
+    FloatImage out(img.w, img.h, 0.0f);
+    for (int y = 0; y < img.h; ++y) {
+        for (int x = 0; x < img.w; ++x) {
+            int xm = std::max(0, x - 1);
+            int xp = std::min(img.w - 1, x + 1);
+            tmp.at(x, y) = 0.25f * img.at(xm, y) + 0.5f * img.at(x, y) + 0.25f * img.at(xp, y);
+        }
+    }
+    for (int y = 0; y < img.h; ++y) {
+        int ym = std::max(0, y - 1);
+        int yp = std::min(img.h - 1, y + 1);
+        for (int x = 0; x < img.w; ++x) {
+            out.at(x, y) = 0.25f * tmp.at(x, ym) + 0.5f * tmp.at(x, y) + 0.25f * tmp.at(x, yp);
+        }
+    }
+    return out;
+}
+
 bool warpSample(const FloatImage& frame, double px, double py, const Affine& w, float& value, float& gx,
                 float& gy) {
     double qx = w.A[0] * px + w.A[1] * py + w.t[0];
@@ -449,8 +471,10 @@ bool estimateFrameWarp(const FloatImage& refGuide, const FloatImage& frameGuide,
         return false;
     }
 
-    auto refPyr = buildPyramid(refGuide, {});
-    auto framePyr = buildPyramid(frameGuide, {});
+    FloatImage refSmooth = smoothForAlignment(refGuide);
+    FloatImage frameSmooth = smoothForAlignment(frameGuide);
+    auto refPyr = buildPyramid(refSmooth, {});
+    auto framePyr = buildPyramid(frameSmooth, {});
     int coarsest = (int)refPyr.size() - 1;
     int finest = coarsest;
     while (finest > 0 && std::max(refPyr[finest].w, refPyr[finest].h) > 2048) --finest;
@@ -472,7 +496,7 @@ bool estimateFrameWarp(const FloatImage& refGuide, const FloatImage& frameGuide,
     // Index mapping: index i in refNorm corresponds to pyramid level (finest + i).
 
     double coarseDxGuide = 0.0, coarseDyGuide = 0.0, coarseConf = 0.0;
-    if (!phaseCorrelationShift(refGuide, frameGuide, coarseDxGuide, coarseDyGuide, coarseConf)) {
+    if (!phaseCorrelationShift(refSmooth, frameSmooth, coarseDxGuide, coarseDyGuide, coarseConf)) {
         coarseDxGuide = coarseDyGuide = 0.0;
         coarseConf = 0.0;
     }
@@ -545,15 +569,15 @@ bool estimateFrameWarp(const FloatImage& refGuide, const FloatImage& frameGuide,
     if (safeRoi.x1 <= safeRoi.x0 || safeRoi.y1 <= safeRoi.y0) {
         safeRoi = {0, 0, refGuide.w, refGuide.h};
     }
-    estimateFlowGrid(refGuide, frameGuide, w, safeRoi, noiseSigma, out.flow);
+    estimateFlowGrid(refSmooth, frameSmooth, w, safeRoi, noiseSigma * 0.6, out.flow);
 
-    // Shift at crop center in guide and input pixels, for diagnostics and diversity.
+    // Global shift at crop center in guide and input pixels, for diagnostics and diversity.
+    // Deliberately uses only the global affine warp, not local flow, so a moving subject near the
+    // crop centre cannot masquerade as global camera motion.
     double centerX = 0.5 * (std::max(0, safeRoi.x0) + std::min(refGuide.w, safeRoi.x1));
     double centerY = 0.5 * (std::max(0, safeRoi.y0) + std::min(refGuide.h, safeRoi.y1));
-    double qx, qy;
-    out.forwardPoint(centerX, centerY, qx, qy);
-    out.shiftGuideX = qx - centerX;
-    out.shiftGuideY = qy - centerY;
+    out.shiftGuideX = (out.A[0] - 1.0) * centerX + out.A[1] * centerY + out.t[0];
+    out.shiftGuideY = out.A[2] * centerX + (out.A[3] - 1.0) * centerY + out.t[1];
     out.shiftInputX = out.shiftGuideX * guideToInputScale;
     out.shiftInputY = out.shiftGuideY * guideToInputScale;
     out.accepted = true;

@@ -60,6 +60,19 @@ def psnr(a: np.ndarray, b: np.ndarray) -> float:
     return 10.0 * math.log10(1.0 / mse)
 
 
+def psnr_luma(a: np.ndarray, b: np.ndarray) -> float:
+    la = 0.299 * a[..., 0] + 0.587 * a[..., 1] + 0.114 * a[..., 2]
+    lb = 0.299 * b[..., 0] + 0.587 * b[..., 1] + 0.114 * b[..., 2]
+    return psnr(la, lb)
+
+
+def psnr_chroma(a: np.ndarray, b: np.ndarray) -> float:
+    # Chroma proxies: R-G and B-G chroma differences.
+    ca = np.stack([a[..., 0] - a[..., 1], a[..., 2] - a[..., 1]], axis=-1)
+    cb = np.stack([b[..., 0] - b[..., 1], b[..., 2] - b[..., 1]], axis=-1)
+    return psnr(ca, cb)
+
+
 def ssim(a: np.ndarray, b: np.ndarray) -> float:
     def luma(x):
         return 0.299 * x[..., 0] + 0.587 * x[..., 1] + 0.114 * x[..., 2]
@@ -189,6 +202,12 @@ def run_case(cli: Path, case_dir: Path, artifact_dir: Path) -> dict:
     }
     metrics["gainPsnr"] = round(metrics["psnrRecon"] - metrics["psnrBaseline"], 4)
     metrics["gainSsim"] = round(metrics["ssimRecon"] - metrics["ssimBaseline"], 5)
+    metrics["psnrLumaBaseline"] = round(psnr_luma(baseline, gt), 4)
+    metrics["psnrLumaRecon"] = round(psnr_luma(recon, gt), 4)
+    metrics["gainLumaPsnr"] = round(metrics["psnrLumaRecon"] - metrics["psnrLumaBaseline"], 4)
+    metrics["psnrChromaBaseline"] = round(psnr_chroma(baseline, gt), 4)
+    metrics["psnrChromaRecon"] = round(psnr_chroma(recon, gt), 4)
+    metrics["gainChromaPsnr"] = round(metrics["psnrChromaRecon"] - metrics["psnrChromaBaseline"], 4)
 
     # Alignment accuracy gate for sub-pixel cases (both RAW and YUV paths).
     if not meta["fixedZeroShift"] and not meta["singleFrame"]:

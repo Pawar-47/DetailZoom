@@ -855,8 +855,8 @@ fun Pill(
     selected: Boolean,
     enabled: Boolean = true,
     accent: Color = Brass,
-    onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(50)
     val bg = when {

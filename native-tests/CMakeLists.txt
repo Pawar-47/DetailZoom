@@ -8,7 +8,8 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 set(CORE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../app/src/main/cpp/core)
-set(NCNN_ROOT "" CACHE PATH "Extracted ncnn Linux package root (optional)")
+set(NCNN_DIR "" CACHE PATH "Directory containing ncnnConfig.cmake (optional)")
+set(NCNN_ROOT "" CACHE PATH "Extracted ncnn package root (optional legacy form)")
 
 add_library(detailzoom_engine STATIC
     ${CORE_DIR}/common.cpp
@@ -25,11 +26,15 @@ target_include_directories(detailzoom_engine PUBLIC ${CORE_DIR})
 find_package(Threads REQUIRED)
 target_link_libraries(detailzoom_engine PUBLIC Threads::Threads)
 
-if(NCNN_ROOT AND EXISTS "${NCNN_ROOT}/lib/cmake/ncnn/ncnnConfig.cmake")
-    find_package(ncnn REQUIRED PATHS "${NCNN_ROOT}/lib/cmake/ncnn" NO_DEFAULT_PATH)
+if(NOT NCNN_DIR AND NCNN_ROOT AND EXISTS "${NCNN_ROOT}/lib/cmake/ncnn/ncnnConfig.cmake")
+    set(NCNN_DIR "${NCNN_ROOT}/lib/cmake/ncnn")
+endif()
+
+if(NCNN_DIR AND EXISTS "${NCNN_DIR}/ncnnConfig.cmake")
+    find_package(ncnn REQUIRED PATHS "${NCNN_DIR}" NO_DEFAULT_PATH)
     target_link_libraries(detailzoom_engine PUBLIC ncnn)
     target_compile_definitions(detailzoom_engine PUBLIC DETAILZOOM_USE_NCNN=1)
-    message(STATUS "ncnn enabled from ${NCNN_ROOT}")
+    message(STATUS "ncnn enabled from ${NCNN_DIR}")
 else()
     target_compile_definitions(detailzoom_engine PUBLIC DETAILZOOM_USE_NCNN=0)
     message(STATUS "ncnn disabled for host build")
