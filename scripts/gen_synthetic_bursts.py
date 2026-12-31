@@ -195,6 +195,16 @@ def make_scene(width: int, height: int, seed: int) -> np.ndarray:
     return np.clip(arr, 0, 1).astype(np.float32)
 
 
+def srgb_to_linear(arr: np.ndarray) -> np.ndarray:
+    a = np.clip(arr, 0.0, 1.0)
+    return np.where(a <= 0.04045, a / 12.92, ((a + 0.055) / 1.055) ** 2.4).astype(np.float32)
+
+
+def linear_to_srgb(arr: np.ndarray) -> np.ndarray:
+    a = np.clip(arr, 0.0, 1.0)
+    return np.where(a <= 0.0031308, a * 12.92, 1.055 * (a ** (1.0 / 2.4)) - 0.055).astype(np.float32)
+
+
 def downsample2(arr: np.ndarray) -> np.ndarray:
     h, w, c = arr.shape
     return arr.reshape(h // 2, 2, w // 2, 2, c).mean(axis=(1, 3)).astype(np.float32)
@@ -274,7 +284,11 @@ def build_case(root: Path, name: str, fmt: str, offsets: list[tuple[float, float
     rng = np.random.default_rng(seed)
     scene_w, scene_h = OUT_W + 2 * MARGIN, OUT_H + 2 * MARGIN
     scene = make_scene(scene_w, scene_h, seed)
-    scene_blurred = gaussian_blur(scene, 0.55).astype(np.float32)
+    # RAW is linear sensor data: linearise the sRGB scene before optical blur and sampling.
+    # The pipeline's tone curve then turns it back into a display photograph comparable to GT.
+    linear_scene = fmt == "raw"
+    scene_for_frames = srgb_to_linear(scene) if linear_scene else scene
+    scene_blurred = gaussian_blur(scene_for_frames, 0.55).astype(np.float32)
     np.save(case_dir / "scene.npy", scene_blurred)
 
     frames = []
@@ -356,6 +370,7 @@ def build_case(root: Path, name: str, fmt: str, offsets: list[tuple[float, float
         "outH": OUT_H,
         "fixedZeroShift": fixed_zero_shift,
         "singleFrame": single_frame,
+        "linearScene": linear_scene,
         "seed": seed,
     }
     (case_dir / "meta.json").write_text(json.dumps(meta, indent=2))

@@ -86,6 +86,8 @@ def make_ground_truth(case_dir: Path, meta: dict, ref_index: int) -> np.ndarray:
     aligned = gen.fourier_shift(scene, 2.0 * dref["dx"], 2.0 * dref["dy"])
     m = meta["margin"]
     gt = aligned[m : m + meta["outH"], m : m + meta["outW"], :].copy()
+    if meta.get("linearScene"):
+        gt = gen.linear_to_srgb(gt)
     gt = np.clip(gt, 0, 1).astype(np.float32)
     if meta["carMoving"]:
         ox, oy = meta["carOrigin"]
@@ -180,13 +182,16 @@ def run_case(cli: Path, case_dir: Path, artifact_dir: Path) -> dict:
         "rmsShiftInputPx": float(result.get("alignment.rmsShiftInputPx", "0")),
         "framesUsed": int(result.get("frames.used", "0")),
         "processingMs": float(result.get("processing.milliseconds", "0")),
+        "meanGt": round(float(np.mean(gt)), 4),
+        "meanBaseline": round(float(np.mean(baseline)), 4),
+        "meanRecon": round(float(np.mean(recon)), 4),
         "failed": False,
     }
     metrics["gainPsnr"] = round(metrics["psnrRecon"] - metrics["psnrBaseline"], 4)
     metrics["gainSsim"] = round(metrics["ssimRecon"] - metrics["ssimBaseline"], 5)
 
-    # Alignment accuracy gate for sub-pixel cases.
-    if meta["format"] == "raw" and not meta["fixedZeroShift"] and not meta["singleFrame"]:
+    # Alignment accuracy gate for sub-pixel cases (both RAW and YUV paths).
+    if not meta["fixedZeroShift"] and not meta["singleFrame"]:
         dref = meta["offsets"][ref_index]
         max_err = 0.0
         checked = 0

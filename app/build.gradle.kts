@@ -1,3 +1,4 @@
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 import java.util.zip.ZipFile
@@ -13,7 +14,7 @@ val ncnnArchiveName = "ncnn-$ncnnVersion-android-vulkan"
 val ncnnParentDir = layout.buildDirectory.dir("third_party")
 val ncnnRootDir = layout.buildDirectory.dir("third_party/$ncnnArchiveName")
 
-fun downloadWithRetry(url: String, dest: java.io.File) {
+fun downloadWithRetry(url: String, dest: File) {
     dest.parentFile.mkdirs()
     var lastError: Exception? = null
     repeat(4) { attempt ->
@@ -40,11 +41,11 @@ val prepareNcnn by tasks.registering {
     outputs.dir(ncnnRootDir)
     doLast {
         val root = ncnnRootDir.get().asFile
-        val marker = java.io.File(root, "arm64-v8a/lib/cmake/ncnn/ncnnConfig.cmake")
+        val marker = File(root, "arm64-v8a/lib/cmake/ncnn/ncnnConfig.cmake")
         if (marker.exists()) return@doLast
         val parent = ncnnParentDir.get().asFile
         parent.mkdirs()
-        val zip = java.io.File(parent, "$ncnnArchiveName.zip")
+        val zip = File(parent, "$ncnnArchiveName.zip")
         if (!zip.exists() || zip.length() < 10_000_000L) {
             downloadWithRetry(
                 "https://github.com/Tencent/ncnn/releases/download/$ncnnVersion/$ncnnArchiveName.zip",
@@ -53,8 +54,8 @@ val prepareNcnn by tasks.registering {
         }
         ZipFile(zip).use { archive ->
             archive.entries().asSequence().forEach { entry ->
-                val target = java.io.File(parent, entry.name)
-                if (!target.canonicalPath.startsWith(parent.canonicalPath + java.io.File.separator)) {
+                val target = File(parent, entry.name)
+                if (!target.canonicalPath.startsWith(parent.canonicalPath + File.separator)) {
                     throw GradleException("Unsafe zip entry: ${entry.name}")
                 }
                 if (entry.isDirectory) {
