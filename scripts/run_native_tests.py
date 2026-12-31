@@ -253,16 +253,7 @@ def run_case(cli: Path, case_dir: Path, artifact_dir: Path) -> dict:
     metrics["psnrChromaBaseline"] = round(psnr_chroma(baseline, gt), 4)
     metrics["psnrChromaRecon"] = round(psnr_chroma(recon, gt), 4)
     metrics["gainChromaPsnr"] = round(metrics["psnrChromaRecon"] - metrics["psnrChromaBaseline"], 4)
-    for key in ("tone.gain", "debug.toneprepGain", "debug.baselineLinearMean", "debug.baselineOutMean",
-                "debug.baselineGain", "debug.reconLinearMean", "debug.lumaP995",
-                "debug.baselinePreR", "debug.baselinePreG", "debug.baselinePreB",
-                "debug.baselineOutR", "debug.baselineOutG", "debug.baselineOutB",
-                "debug.reconPreR", "debug.reconPreG", "debug.reconPreB",
-                "debug.reconOutR", "debug.reconOutG", "debug.reconOutB",
-                "debug.baselineRawGridMean", "debug.baselineWeightSum",
-                "debug.calWbR", "debug.calWbG", "debug.calWbB", "debug.calBlackR", "debug.calBlackG",
-                "debug.calBlackB", "debug.calWhite", "debug.calCfa", "debug.calCcm0", "debug.calCcm4",
-                "debug.calCcm8"):
+    for key in ("tone.gain", "debug.baselineOutMean", "debug.lumaP995"):
         if key in result:
             metrics["diag." + key] = result[key]
     if meta.get("linearScene"):
@@ -426,19 +417,14 @@ def main() -> int:
                          f"multi-frame recon {g['ghostMaeRecon']:.4f} "
                          f"(limit {g.get('ghostMaeLimit', float('nan')):.4f})"
                          for g in ghost))
-    debug_metrics = [m for m in metrics if any(k.startswith("diag.") for k in m)]
-    if debug_metrics:
+    exposure_rows = [m for m in metrics if "gtLinearMean" in m]
+    if exposure_rows:
         lines.append("")
-        lines.append("Tone/linear diagnostics:")
-        for m in debug_metrics:
-            pairs = ", ".join(f"{k[5:]}={v}" for k, v in m.items() if k.startswith("diag."))
-            lines.append(f"- {m['name']}: {pairs}")
-            extra = ", ".join(
-                f"{k}={m[k]}" for k in ("gtLinearMean", "gtLinearR", "gtLinearG", "gtLinearB",
-                                        "meanBaseR", "meanBaseG", "meanBaseB",
-                                        "meanReconR", "meanReconG", "meanReconB") if k in m)
-            if extra:
-                lines.append(f"  - channel/linear: {extra}")
+        lines.append("Exposure consistency (mean display value vs ground truth):")
+        for m in exposure_rows:
+            lines.append(
+                f"- {m['name']}: GT {m['meanGt']:.3f}, baseline {m['meanBaseline']:.3f}, "
+                f"reconstruction {m['meanRecon']:.3f}; linear GT mean {m['gtLinearMean']:.3f}")
         lines.append("")
         for m in metrics:
             if m.get("name") in ("raw_static", "yuv_static") and "alignmentChecks" in m:

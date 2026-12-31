@@ -74,11 +74,11 @@ EdgeField buildEdges(const FloatImage& guide01) {
 // with red-black Gauss-Seidel. out must be initialized (used as fallback and starting point).
 void solveGuided(const std::vector<float>& data, const std::vector<uint16_t>& weightsFixed,
                  const FloatImage& guide01, FloatImage& out, float lambda = kSolverLambda,
-                 int iterations = kSolverIterations, float dataWeightScale = 1.0f) {
+                 int iterations = kSolverIterations) {
     const int w = out.w;
     const int h = out.h;
     EdgeField edges = buildEdges(guide01);
-    const float invScale = dataWeightScale / kFixedWeightScale;
+    const float invScale = 1.0f / kFixedWeightScale;
     const float inv255 = 1.0f / 255.0f;
     for (int iter = 0; iter < iterations; ++iter) {
         for (int parity = 0; parity < 2; ++parity) {
@@ -402,25 +402,8 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
     std::vector<float> rowCache[4];
     for (auto& rc : rowCache) rc.assign((size_t)cacheW * 3, 0.0f);
     int cachedRowStart = std::numeric_limits<int>::min();
-    double debugLinearSum = 0.0;
-    long long debugLinearCount = 0;
     double debugOutSum = 0.0;
     long long debugOutCount = 0;
-    double preSum[3] = {0.0, 0.0, 0.0};
-    double outSum[3] = {0.0, 0.0, 0.0};
-    double weightSumCheck = 0.0;
-    long long weightCount = 0;
-    // Independent full-frame raw-grid mean (stride 3) to compare against the interpolated result.
-    double rawGridLumaSum = 0.0;
-    long long rawGridCount = 0;
-    for (int y = 1; y < job.cropH; y += 3) {
-        for (int x = 1; x < job.cropW; x += 3) {
-            int c = cfaColor(cal.cfa, job.cropX + x, job.cropY + y);
-            float v = rawNormalizedAt(refRaw, cal, job.cropX + x, job.cropY + y) * (float)cal.wb[c];
-            rawGridLumaSum += v;
-            ++rawGridCount;
-        }
-    }
 
     for (int v = 0; v < outH; ++v) {
         double cy = (v + 0.5) / geo.sy - 0.5;
@@ -436,10 +419,6 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
                     float rgb[3];
                     sampleRawDemosaicLinear(refRaw, cal, job.cropX + sxi, job.cropY + syi, rgb);
                     applyCcm(cal, rgb);
-                    if (((sxi + syi) & 31) == 0) {
-                        debugLinearSum += 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
-                        ++debugLinearCount;
-                    }
                     dst[ix * 3 + 0] = rgb[0];
                     dst[ix * 3 + 1] = rgb[1];
                     dst[ix * 3 + 2] = rgb[2];
@@ -458,8 +437,7 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
                 cxIndex[j] = std::max(0, std::min(cacheW - 1, ix - 1 + j));
                 wx[j] = cubicCatmullRom(fx - (j - 1));
             }
-            // Separable 2D Catmull-Rom: 4 rows x 4 columns. (Using one shared tap index for both
-            // axes collapses this to a sparse diagonal sum and loses about 40% of the brightness.)
+            // Separable 2D Catmull-Rom: 4 rows x 4 columns.
             float rgb[3] = {0.0f, 0.0f, 0.0f};
             for (int rj = 0; rj < 4; ++rj) {
                 float wyv = wy[rj];
@@ -467,26 +445,18 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
                 const float* row = rowCache[rj].data();
                 for (int cj = 0; cj < 4; ++cj) {
                     float w = wyv * wx[cj];
-                    weightSumCheck += w;
                     const float* src = &row[(size_t)cxIndex[cj] * 3];
                     rgb[0] += w * src[0];
                     rgb[1] += w * src[1];
                     rgb[2] += w * src[2];
                 }
             }
-            ++weightCount;
             size_t idx = (size_t)v * outW + u;
-            preSum[0] += rgb[0];
-            preSum[1] += rgb[1];
-            preSum[2] += rgb[2];
             float r = toneCurveSrgb(rgb[0], tone.gain);
             float g = toneCurveSrgb(rgb[1], tone.gain);
             float b = toneCurveSrgb(rgb[2], tone.gain);
             debugOutSum += (clamp01(r) + clamp01(g) + clamp01(b)) / 3.0;
             ++debugOutCount;
-            outSum[0] += clamp01(r);
-            outSum[1] += clamp01(g);
-            outSum[2] += clamp01(b);
             writePixelRgb(img, idx, r, g, b);
         }
         if ((v & 63) == 0) {
@@ -496,19 +466,7 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
     finishRawRgba(img, cal, mode, 0.0f); // baseline is not artificially enhanced
     reportProgress(progress, "Building original baseline", 0.98f);
     if (diag) {
-        diag->add("debug.baselineLinearMean", debugLinearCount ? debugLinearSum / debugLinearCount : 0.0, 6);
         diag->add("debug.baselineOutMean", debugOutCount ? debugOutSum / debugOutCount : 0.0, 6);
-        diag->add("debug.baselineGain", tone.gain, 6);
-        diag->add("debug.baselineRawGridMean", rawGridCount ? rawGridLumaSum / rawGridCount : 0.0, 6);
-        diag->add("debug.baselineWeightSum", weightCount ? weightSumCheck / weightCount : 0.0, 6);
-        if (debugOutCount > 0) {
-            diag->add("debug.baselinePreR", preSum[0] / debugOutCount, 6);
-            diag->add("debug.baselinePreG", preSum[1] / debugOutCount, 6);
-            diag->add("debug.baselinePreB", preSum[2] / debugOutCount, 6);
-            diag->add("debug.baselineOutR", outSum[0] / debugOutCount, 6);
-            diag->add("debug.baselineOutG", outSum[1] / debugOutCount, 6);
-            diag->add("debug.baselineOutB", outSum[2] / debugOutCount, 6);
-        }
     }
     return writeRgba(outPath, img);
 }
@@ -712,16 +670,12 @@ bool fuseRaw(const Job& job, const RawCalibration& cal, const RawFrameData& refR
     // Apply colour matrix and collect luminance samples for exposure.
     std::vector<float> lumas;
     lumas.reserve(8192);
-    double linSum[3] = {0.0, 0.0, 0.0};
     for (size_t i = 0; i < n; ++i) {
         float rgb[3] = {accR[i], accG[i], accB[i]};
         applyCcm(cal, rgb);
         accR[i] = rgb[0];
         accG[i] = rgb[1];
         accB[i] = rgb[2];
-        linSum[0] += rgb[0];
-        linSum[1] += rgb[1];
-        linSum[2] += rgb[2];
         if ((i & 7) == 0) {
             float l = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
             if (std::isfinite(l) && l > 0.0f) lumas.push_back(l);
@@ -733,38 +687,15 @@ bool fuseRaw(const Job& job, const RawCalibration& cal, const RawFrameData& refR
     float gain = fixedToneGain > 0.0f ? clampScaleGain(fixedToneGain)
                                       : clampScaleGain(0.82f / std::max(1e-4f, p995));
     diag.add("tone.gain", gain);
-    {
-        double sum = 0.0;
-        long long cnt = 0;
-        for (size_t i = 0; i < n; i += 64) {
-            sum += 0.2126f * accR[i] + 0.7152f * accG[i] + 0.0722f * accB[i];
-            ++cnt;
-        }
-        diag.add("debug.reconLinearMean", cnt ? sum / cnt : 0.0, 6);
-        diag.add("debug.lumaP995", p995, 6);
-        if (n > 0) {
-            diag.add("debug.reconPreR", linSum[0] / n, 6);
-            diag.add("debug.reconPreG", linSum[1] / n, 6);
-            diag.add("debug.reconPreB", linSum[2] / n, 6);
-        }
-    }
+    diag.add("debug.lumaP995", p995, 6);
 
     reportProgress(progress, "Rendering photograph", 0.78f);
     RgbaImage img(outW, outH);
-    double outSum[3] = {0.0, 0.0, 0.0};
     for (size_t i = 0; i < n; ++i) {
         float r = toneCurveSrgb(accR[i], gain);
         float g = toneCurveSrgb(accG[i], gain);
         float b = toneCurveSrgb(accB[i], gain);
-        outSum[0] += clamp01(r);
-        outSum[1] += clamp01(g);
-        outSum[2] += clamp01(b);
         writePixelRgb(img, i, r, g, b);
-    }
-    if (n > 0) {
-        diag.add("debug.reconOutR", outSum[0] / n, 6);
-        diag.add("debug.reconOutG", outSum[1] / n, 6);
-        diag.add("debug.reconOutB", outSum[2] / n, 6);
     }
     accR.clear(); accR.shrink_to_fit();
     accG.clear(); accG.shrink_to_fit();

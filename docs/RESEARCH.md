@@ -75,12 +75,15 @@ Lucas–Kanade (LK)/ECC, gyro-only alignment.
 * Dense optical flow (e.g. DIS/Farneback) needs OpenCV or heavy custom code and can smear on
   moving objects. Rejected for v1.
 * Gyro-only: no scene-motion handling, drift; rejected as primary, kept for stability UI.
-* Chosen: phase correlation (coarse global shift) → robust pyramidal affine LK → local tile
-  residual translation with robust weights and correlation confidence. This covers hand shift,
-  small rotation/scale, and local translation; unreliable tiles fall back to global warp or
-  reference. Reference-anchored photometric outlier weights prevent ghosting from moving
-  objects/occlusion. A moving object is not reconstructed in higher resolution unless its local
-  motion is consistently aligned; the reference object is preserved.
+* Chosen: coarse normalised cross-correlation on the coarsest pyramid level (sub-pixel parabola
+  refined) → robust pyramidal affine LK → local tile residual translation with robust weights
+  and correlation confidence. Phase correlation on a Hann-windowed image was the initial
+  choice, but the synthetic sub-pixel tests showed a systematic small-shift bias on aliased
+  sensor guides, so the coarse stage moved to NCC; the FFT helper stays in the core. This
+  covers hand shift, small rotation/scale, and local translation; unreliable tiles fall back
+  to global warp or reference. Reference-anchored photometric outlier weights prevent ghosting
+  from moving objects/occlusion. A moving object is not reconstructed in higher resolution
+  unless its local motion is consistently aligned; the reference object is preserved.
 * Noise-aware weights: frame noise estimate from ISO/exposure metadata plus empirical
   high-frequency MAD; lower-quality/noisier frames contribute less. We do not need per-pixel
   noise calibration of production MFSR, but thresholds derive from estimated noise.
@@ -124,10 +127,10 @@ Android suitability analysis:
 * NCNN prebuilt zip layout (from docs): `${ANDROID_ABI}/lib/cmake/ncnn`; `find_package(ncnn)`
   handles Vulkan dependencies. Verified by CI build.
 * Compute bound: x4v3 evaluated at 4× output is expensive at 12 MP. Our design evaluates it on
-  a 0.35× proxy (≤~1.5 MP) in tiles and uses only a clamped luminance residual, so it refines
-  the MFSR result rather than replacing it. On Vulkan it is expected to be seconds; CPU fallback
-  is slower and can be disabled. Timing on real devices is unverified in this environment and
-  must be recorded in the test protocol.
+  a proxy capped at ~0.9 MP input in 192-px tiles and uses only a clamped luminance residual,
+  so it refines the MFSR result rather than replacing it. On Vulkan it is expected to be
+  seconds; CPU fallback is slower and can be disabled. Timing on real devices is unverified in
+  this environment and must be recorded in the test protocol.
 * Model licence: Real-ESRGAN repository and weights are BSD-3-Clause; conversion repo code is
   AGPL-3.0 but no code is copied; attribution retained in THIRD_PARTY.md.
 

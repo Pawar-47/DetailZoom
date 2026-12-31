@@ -47,7 +47,7 @@ repository. Therefore no existing behaviour is at risk, and every file below is 
 | R5 | Intelligent frame acquisition | Camera2 RAW/YUV ImageReaders; 3A lock via manual values/lock flags; fixed exposure/WB/focus; burst length by profile/mode; per-frame metadata + timestamps; quality/alignment frame rejection | Unit-test job metadata; synthetic rejection tests; device protocol |
 | R6 | RAW when supported/beneficial; else best stream | Auto: RAW_SENSOR if advertised and session config succeeds; on failure recreate YUV session; user override | Session fallback code + diagnostics; device protocol |
 | R7 | Do not depend on hand movement alone; tripod support | Tripod/stable mode, gyro stability indicator, sampling-diversity diagnostic; honest label when no subpixel diversity | Synthetic zero-shift test labelled multi-frame denoise; device protocol |
-| R8 | Accurate sub-pixel alignment | Phase correlation → robust affine Lucas–Kanade pyramid → per-tile residual flow + confidence; affine+local warp; tile masks | Synthetic known subpixel shift test (error ≤ threshold); motion test |
+| R8 | Accurate sub-pixel alignment | Coarse normalised cross-correlation (coarsest pyramid level, parabola-refined) → robust affine Lucas–Kanade pyramid → per-tile residual flow + confidence; affine+local warp; tile masks | Synthetic known subpixel shift test (max error ≤ 0.25 px); motion test |
 | R9 | Moving objects, occlusions, no ghosting | Tile correlation/confidence, per-sample photometric consistency weight vs reference, reference fallback | Synthetic moving-object test checks ghost energy and PSNR |
 | R10 | Genuine MFSR per Google MFSR principles | RAW: direct Bayer-domain scatter into HR RGB without prior demosaic; robust noise-aware weights; edge-aware guided fill; YUV: HR luma scatter + guided chroma; back-projection/regularization | GT tests on RAW and YUV; reported PSNR/SSIM gain |
 | R11 | Confidence-aware reconstruction, graceful fallback | Coverage weights; reconstruction class (SR / fusion / single-frame); fallback to reference if frames fail; UI disclosure | Forced-failure unit tests; diagnostics in compare screen |
@@ -94,12 +94,15 @@ Full notes are in [RESEARCH.md](RESEARCH.md). Decisions that shape the code:
    with a YUV luma+chroma path for devices without useful RAW. The output is 2× linear over
    the selected crop when pixels permit and sampling diversity exists; never claimed beyond it.
 2. **No OpenCV.** The official OpenCV Android SDK would add tens of MB and Java/JNI friction;
-   our needed operations (phase correlation FFT, affine LK, tile flow, guided filtering, bicubic)
+   our needed operations (coarse NCC, affine LK, tile flow, guided filtering, bicubic)
    are implementable in a few thousand lines and testable on host. **Rejected:** OpenCV/BoofCV.
-3. **Sub-pixel registration.** Phase correlation for coarse translation, robust
-   Gauss–Newton affine alignment on a pyramid, then tile residual translation with robust
-   weights. Fallback to identity/reference on low correlation. **Rejected:** pure gyroscope
-   alignment (drift, no scene motion), feature matching only (sparse, no subpixel dense model).
+3. **Sub-pixel registration.** Coarse normalised cross-correlation on the coarsest pyramid level
+   (parabola sub-pixel refinement), robust Gauss–Newton affine alignment on the pyramid, then
+   tile residual translation with robust weights. Phase correlation was tried first but showed
+   small-shift bias on aliased sensor guides, so the coarse stage uses NCC (the FFT helper
+   remains in the core for testing). Fallback to identity/reference on low correlation.
+   **Rejected:** pure gyroscope alignment (drift, no scene motion), feature matching only
+   (sparse, no subpixel dense model).
 4. **Fusion.** Normalized weighted splatting with bilinear footprint on an HR grid, per-sample
    outlier weights against the reference, tile confidence zeroing, channel-specific
    reliability, edge-preserving data-fidelity smoothing (guided by fused G/luma), guided
@@ -108,9 +111,9 @@ Full notes are in [RESEARCH.md](RESEARCH.md). Decisions that shape the code:
    v0.3.0, ncnn conversion from TransparentLC release).** NCNN has official Android Vulkan
    prebuilts and CPU fallback. Real-ESRGAN x4plus (67 MB weights) is too heavy on mobile;
    `realesr-general-x4v3` is 4.86 MB and general-photo oriented. It is **not** the primary
-   engine. AI runs on a 0.35× proxy with tiled 4× inference, takes only a clamped
-   luminance residual with gradient-consistency gating, blends at user-controlled alpha
-   (default 0.35), and can be disabled. **Rejected:** full-resolution Real-ESRGAN online (too
+   engine. AI runs on a proxy capped at ~0.9 MP input with 192 px tiles (+16 px padding), takes
+   only a clamped luminance residual with gradient-consistency gating, blends at user-controlled
+   alpha (default 0.35), and can be disabled. **Rejected:** full-resolution Real-ESRGAN online (too
    slow), stock `realesrgan-x4plus` (size/compute), CPU-only neural engine as default, cloud AI
    (disallowed), TFLite as primary runtime (no advantage here; NCNN Vulkan is mature for this model).
 6. **Camera2, not CameraX.** RAW_SENSOR bursts, per-frame capture results, physical camera IDs,
@@ -169,7 +172,7 @@ docs/            # plan, research, protocol, third-party, results template
 6. JNI `nativeProcess(jobPath, progressCallback)` runs the C++ pipeline:
    - parse job, validate caps;
    - load frames, build guide luma, score blur/exposure, reject unusable frames;
-   - phase correlation + robust affine pyramid + tile local flow + confidence; reject frames
+   - coarse NCC + robust affine pyramid + tile local flow + confidence; reject frames
      with weak correlation; compute sampling diversity;
    - allocate HR accumulators (RAII release); splat samples (RAW Bayer-aware or YUV);
    - guided fill/regularization, color pipeline, tone map, output baseline, reconstruction;
@@ -215,7 +218,8 @@ Kotlin uses those values to decode RGBA. (Job may pass maxOutputPixels and desir
 
 * `math_utils`: clamp, bilinear sampling, color conversions, Catmull–Rom bicubic, Gaussian
   blur, box downsample.
-* `fft`: radix-2 complex FFT + phase correlation peak with parabolic subpixel fit.
+* `fft`: radix-2 complex FFT + phase correlation peak with parabolic subpixel fit (retained
+  helper; coarse alignment uses NCC after synthetic tests exposed phase-correlation shift bias).
 * `registration`: luma pyramid, robust affine LK, tile flow grid (tile 48 guide px, stride 24),
   confidence, median smoothing.
 * `fusion`: RAW/YUV splatting, channel reliability, guided diffusion, color-difference
@@ -234,8 +238,8 @@ Kotlin uses those values to decode RGBA. (Job may pass maxOutputPixels and desir
   (R,G,B,W) at output size: 12 MP → 192 MB, plus guide/working buffers ~100 MB; Low profile
   (6 MP → 96 MB) fits budget devices. Allocation failures are caught and returned as a
   diagnostic; Kotlin falls back to saving the baseline and showing an explicit error/limitation.
-* AI proxy (0.35× of output, max 1.5 MP proxy input) keeps NCNN compute bounded; tiled 256 px
-  input tiles with 16 px padding and feathered valid regions.
+* AI proxy (≤ ~0.9 MP input, downscaled from output) keeps NCNN compute bounded; 192 px input
+  tiles with 16 px padding and feathered valid regions.
 
 ## 6. Algorithm specification (implementation contract)
 
@@ -245,32 +249,35 @@ Kotlin uses those values to decode RGBA. (Job may pass maxOutputPixels and desir
   the two green sites per 2×2 block (coordinate scale 0.5 relative to raw pixels). Frame
   metadata retains CFA, black/white, WB gains, 3×3 CCM.
 * YUV: compact planar I420; guide luma = Y. Chroma fused at half-resolution.
-* Rejection: exposure clipping fraction > 60 % or mean < 0.015 → reject (unless all frames bad,
-  keep best); blur score (variance of Laplacian at guide resolution) below 0.35× reference →
-  reject; alignment correlation below 0.35 → reject. Always keep the sharpest/best-exposed
-  frame as reference even if all fail. At least 1 frame is required.
-* Reference selection: prefer the frame closest to burst median timestamp with highest sharpness
-  and no clipping; reject frames as above; cap accepted frames to profile max.
+* Rejection: exposure clipping fraction > 0.65 or mean < 0.015 → reject; blur score (mean
+  absolute Laplacian at guide resolution) below 0.30× reference → reject; alignment correlation
+  below 0.35, unstable affine (scale outside 0.90–1.10, rotation > ~5°, shear > 0.08) or flat
+  frame → reject. Always keep the sharpest best-exposed frame as reference. 1 frame minimum.
+* Reference selection: per-frame score = (sharpness + ε) × exp(−3 × clipFraction), penalising
+  very dark/bright frames; best score wins and is kept regardless of the alignment gate.
 
 ### 6.2 Registration
 
-Guide images are used (half-res raw or full-res YUV). Crop margins are excluded near edges for
-flow estimation. Steps per frame:
-1. Coarse translation via phase correlation on 512-px-max Hann-windowed luma pyramid image.
-2. Robust affine Gauss–Newton on max-1024-px pyramid levels: warp ref→frame; parameter vector
-   [a00,a01,a10,a11,tx,ty] initialized identity+coarse translation; normalize luma to zero
-   mean/unit variance; Huber weights (δ=0.1); 12 iterations/level; stop when update < 1e-3 px.
-   Add weak prior pulling A toward I (prevents collapse on flat scenes).
-3. Reject frame if final correlation < 0.35 or if non-rigid parameters exceed limits
-   (|scale−1|>0.08, |rotation|>3°, |shear|>0.05).
-4. Tile residual flow at full guide resolution: tiles 48 px, stride 24 px; 2-param translation
-   LK initialized from global warp; 5 iterations; correlation computed before/after; spread
-   refined value only when it improves correlation and tile has sufficient gradient energy.
-   Grid is median-filtered. Low-confidence tiles use global warp; very low tiles get zero
-   fusion weight. Moving objects therefore either align locally (if consistent) or are
-   downweighted, while reference remains intact.
-5. Diagnostics: per-frame global shift (in raw/input pixels), affine matrix, median residual,
-   accepted/rejected reason, RMS shift diversity, coverage estimate.
+Guide images are used (half-res raw or full-res YUV) after two passes of [1 2 1]/4 binomial
+smoothing for the global stage. Crop margins are excluded near edges for flow estimation. Steps
+per frame:
+1. Coarse translation by exhaustive normalised cross-correlation on the coarsest pyramid level
+   (~32 px wide) with standardised luma; peak refined with a separable parabola (sub-pixel).
+   Overlap must cover at least 20% of the coarse level. Phase correlation was the original
+   design and remains in `fft`, but the synthetic tests showed small-shift bias on aliased guides.
+2. Robust affine Gauss–Newton on pyramid levels up to 2048 px: warp ref→frame; centred
+   parameterisation q = p + tc + S(p − c) (translation decoupled from linear terms); normalized
+   luma; Huber weights (δ = 0.12); up to 18 iterations/level; weak prior pulling S toward zero.
+3. Reject frame if final correlation < 0.35, affine is non-finite/outside scale 0.90–1.10,
+   |rotation| > 0.09 rad or |shear| > 0.08.
+4. Tile residual flow at full guide resolution: tiles 48 px (64 px above 3 MP guide), stride half
+   the tile; 2-param translation LK initialized from global warp; up to 5 iterations; correlation
+   computed before/after; refined value accepted only when it improves correlation (> 0.008 and
+   > 0.5) and tile has sufficient gradient energy; grid is 3×3 median-filtered. Low-confidence
+   tiles keep global warp; weak tiles reduce fusion weight. Moving objects are down-weighted by
+   the reference-anchored photometric gate, while the reference remains intact.
+5. Diagnostics: per-frame global shift (in raw/input pixels), affine matrix, final correlation,
+   RMS residual, accepted/rejected reason, RMS shift diversity, coverage estimate.
 
 ### 6.3 Fusion (RAW)
 
@@ -280,81 +287,79 @@ For every accepted frame, for every raw pixel within an expanded crop region:
 * map frame coordinate → reference coordinate using inverse global affine and local flow;
   map to HR coordinate via output scale; skip if outside HR bounds+1;
 * reliability = frameWeight × tileConfidence × photometricWeight, where photometricWeight
-  compares normalized raw sample against reference same-channel bilinear sample at the mapped
-  reference coordinate with Cauchy falloff (scale = max(0.04, 2.5×estimated noise));
+  = 1 / (1 + q²), q = |sample − reference same-channel bilinear sample| / max(0.035, 3σnoise);
+  the reference is evaluated at the global-warped position so local flow cannot hide a moving
+  object. Reference pixels always have weight 1;
 * add sample×weight to the channel accumulator using bilinear splatting weights; add weight
-  to scalar W (channel coverage naturally differs; per-channel reliability is computed from
-  channel-specific effective weight using a small auxiliary per-channel weight accumulation
-  for R, G, B to avoid chroma overconfidence — 6 float planes instead of 4; W channel-specific
-  storage is 3 separate weight planes + no scalar, still 6 planes = 288 MB at 12 MP. To keep
-  memory bounded at 12 MP, weights are stored as `uint16` normalized fixed-point per channel
-  while RGB accumulators are float: 3 float + 3 uint16 ≈ 192 MB total. Chosen.)
-* normalized per-channel value Vc = Accc / max(Wc, eps); reliability rc = 1 − exp(−Wc/τc), τG=1.0,
-  τR=τB=1.6.
+  to the channel-specific weight plane. To keep memory bounded at 12 MP, weights are stored as
+  `uint16` normalized fixed-point per channel while RGB accumulators are float: 3 float +
+  3 uint16 ≈ 192 MB total.
+* normalized per-channel value Vc = Accc / max(Wc, eps).
 * guide Y = normalized G; fallback to reference green bilinear where W is tiny.
-* Solve for green: minimize Σ rc (g−Vg)² + λ Σ exp(−|∇Y|²/σ²)(g_p−g_q)² via 12 Jacobi
-  iterations. This preserves observed samples and smooths only missing/noisy gaps along edges.
-  Red/blue: solve for color difference d_c = c−g with data term rc(Vc−Vg−d_c)² and the same
-  edge-guided smoothness (guide Y), then c = g + d_c. This transfers edge structure from the
-  denser green channel without inventing independent texture.
-* Optional 1 back-projection-style data re-assertion step is implicit in the data terms.
-
-If total effective shift diversity is below 0.08 input pixels (tripod/stable):
-* reconstruction class = `stable_fusion` (multi-frame fusion + single-frame guided SR);
-  labelled "Stable burst (no sub-pixel diversity)" in UI.
+* Solve for green: minimize Σ Wg (g−Vg)² + λ Σ exp(−|∇Y|²/(2σ²))(g_p−g_q)² via 12 red-black
+  Gauss–Seidel sweeps (λ = 0.10, σ = 0.08 in p95-normalised guide units). This preserves
+  observed samples and smooths only missing/noisy gaps along edges.
+* Red/blue: solve for colour difference d_c = c−g with data term Wc(Vc−Vg−d_c)² and the same
+  edge-guided smoothness (guide Y), initialized with a reference-anchored colour-difference
+  prior at every HR pixel (reference WB-linear R−G / B−G sampled bilinearly), then c = g + d_c.
+  This transfers edge structure from the denser green channel without inventing independent
+  texture and keeps colour faithful where no burst sample landed.
+* Tone: shared exposure/tone gain with the baseline (no RAW back-projection pass in v1; the
+  YUV path uses iterative back-projection).
 
 ### 6.4 Fusion (YUV)
 
-* Register on Y. Splat Y samples onto HR grid with same robust weighting/outlier gating and
-  guided smoothing (guide Y itself).
-* Fuse U and V at reference chroma resolution using the same warps and robust weights;
-  missing chroma filled by normalized convolution. Upsample chroma to HR with a guided filter
-  using HR luma as guide (joint bilateral/guided upsample), convert BT.601 full-range YUV to
-  RGB (or BT.709 when job requests it). No claim of reconstructed chroma detail beyond
+* Register on Y. Splat Y samples onto HR grid with the same robust weighting/outlier gating and
+  guided smoothing (guide Y itself), then run 3 iterations of iterative back-projection that
+  re-assert the observed gated Y samples with clamped residuals (β = 0.55, clamp ±0.20).
+* Fuse U and V at half output resolution using the same warps and robust weights; missing chroma
+  filled by normalised diffusion. Upsample chroma to HR with a guided filter using HR luma as
+  guide, convert BT.601 full-range YUV to RGB. No claim of reconstructed chroma detail beyond
   interpolation.
-* Baseline: reference Y/U/V converted to RGB at output size with bicubic Y and bilinear chroma.
+* Baseline: reference Y bicubic at output size with bilinear chroma, BT.601 conversion.
 
 ### 6.5 Colour and tone (RAW)
 
 1. Linearize; multiply WB gains; apply CCM (if valid, sanitise to [0,4], fallback identity);
    clamp negatives softly.
-2. Exposure normalization: compute robust white point (99.5th percentile of linear luma) and
-   scale to 0.86; apply filmic shoulder above 0.8; sRGB OETF; slight contrast-preserving curve
-   only if needed. No saturation boost, no sharpening. Moon mode: restrained luminance local
-   contrast (unsharp radius 12 px, amount ≤ 0.25) and global tone shaping, no texture synthesis.
+2. Exposure normalization: compute robust white point (99.5th percentile of linear luma over
+   the reference frame crop) and scale to 0.82; apply a soft shoulder above 0.75
+   (0.75 + 0.25·(1−exp(−(c−0.75)/0.35))); sRGB OETF. No saturation boost, no sharpening.
+   The same gain is shared by the baseline and reconstruction. Moon mode adds restrained
+   luminance local contrast to the reconstruction (radius max(2, min(w,h)/64), amount 0.16,
+   clamped ±0.08); baseline is never artificially enhanced.
 
 ### 6.6 Baseline
 
-Reference frame alone, same crop, same output dimensions, bilinear demosaic (RAW) or YUV
-conversion + Catmull–Rom bicubic luma/chroma upsample, same colour/tone chain. Saved as
-`_original.jpg` and described as "Original frame — conventional digital zoom baseline", not as
-the stock camera's output.
+Reference frame alone, same crop, same output dimensions and same tone chain. RAW: bilinear
+demosaic at reference resolution, separable Catmull–Rom bicubic interpolation in linear light,
+then CCM and tone. YUV: bicubic luma, bilinear chroma. Saved as `_original.jpg` and described as
+"Original frame — conventional digital zoom baseline", not as the stock camera's output.
 
 ### 6.7 Neural refinement (secondary)
 
-* Proxy scale p = min(1.0, 0.35 × (proxy target 1.5 MP / output pixels)^0.5? Fixed 0.35 unless
-  output < 4 MP, then 0.5). Downscale recon RGB (area) to proxy; process in overlapping tiles
-  (input 256 px + 16 px pad). NCNN input `data` is 3-channel NCHW float [0,1] built from luma
-  replicated to R=G=B? To preserve chroma-neutral behaviour we feed luma replicated; output
-  `output` is 3-channel 4×; convert to luma = 0.299R+0.587G+0.114B; area-downsample 4× to
-  proxy grid.
-* Residual r = Y_ai_proxy − Y_in_proxy. Clamp per pixel to ±0.08. Compute block gradient
-  direction similarity between Y_in and Y_ai_down (8×8 proxy blocks); weight w_struct =
-  smoothstep(0.3, 0.8, cosine similarity); edge residual attenuation where |∇Y_in| is tiny
-  (avoid flat-area texture hallucination) using floor 0.4; also cap by local gradient of AI
-  residual vs input detail to avoid injecting structure where input was uniform.
-* Upsample residual to output resolution (bilinear), add α × r × gate to all RGB channels
-  proportionally to preserve luminance and colour. Final = recon + delta. Diagnostics record
-  backend, alpha, proxy scale, tile count, AI time, gate stats.
-* Failure/timeouts: final = recon; diagnostic aiStatus.
+* Proxy scale p = min(1.0, sqrt(0.9 MP / output pixels)), so the network input never exceeds
+  ~0.9 MP. Downscale reconstruction luma (bilinear) to the proxy; process in tiles of 192 px
+  with 16 px padding (6 px valid-region expansion). NCNN input `data` is 3-channel planar float
+  luma replicated to R=G=B, output `output` 3-channel 4×; 4×4 area average of the three channels
+  → AI proxy luma.
+* Residual r = clamp(Y_ai − Y_in, ±0.08). Structure-consistency gate: on flat input (|∇Y_in| <
+  0.004) gate = 0.35; otherwise cosine similarity between input and AI gradients mapped through
+  clamp((cos − 0.15)/0.60) and strength clamp(|∇Y_in|/0.03 + 0.3), gate = 0.25 + 0.75·c·s.
+* Upsample gated residual to output resolution (bilinear), add α × r × gate to all three sRGB
+  channels (luminance shift, no chroma change). Final = recon + delta. Diagnostics record
+  backend, alpha, proxy size, tile count, AI time.
+* Failure/timeouts: final = recon; diagnostic ai.status records the reason. Vulkan failure
+  retries once on CPU.
 
 ### 6.8 Reconstruction classification and truthfulness
 
-* `super_resolution`: ≥2 accepted frames, RMS sub-pixel shift ≥0.15 input px, outputScale ≥1.25.
-* `multi_frame_fusion`: ≥2 frames but limited diversity/scale (denoise/fusion only).
+* `super_resolution`: ≥2 accepted frames, RMS sub-pixel shift ≥ 0.12 input px, output scale
+  ≥ 1.25 and fusion coverage ≥ 0.20.
+* `multi_frame_fusion`: ≥2 frame cases without enough shift diversity/scale/coverage
+  (denoise/fusion only, e.g. tripod).
 * `single_frame_fallback`: 1 accepted frame; output is guided interpolation + denoise; UI
-  explicitly says "Limited: single-frame fallback — no multi-frame super-resolution".
-* `ai_refined`: flag only when AI applied and non-zero residual.
+  explicitly says "Single-frame fallback — no multi-frame super-resolution".
 
 ## 7. Camera pipeline details
 
@@ -368,17 +373,22 @@ the stock camera's output.
   configuration fails, closes and retries preview + YUV reader. YUV reader size = largest
   YUV_420_888 <= profile input cap (8 MP on LOW/MID? 12 MP on HIGH) and <= 12 MP; aspect nearest
   4:3. RAW size = RAW_SENSOR stream size.
-* **Burst lock.** Wait for AE/AF convergence (timeout 1.5 s). If MANUAL_SENSOR+MANUAL_POST_PROCESSING:
-  freeze exposure/ISO/frame duration, AE OFF, AWB OFF with result gains/transform, AF OFF with
-  result focus distance. Else AE/AWB lock flags, keep AF lock/trigger. Apply EV compensation
-  from UI before convergence; Moon mode applies -1.7 EV; Low-light applies -0.3 EV.
-  Set EDGE_MODE_OFF / NOISE_REDUCTION_MODE_MINIMAL / HOT_PIXEL_MODE_FAST when listed as
-  available (for YUV); RAW unaffected. Capture N requests with preview + reader targets, manual
-  request values; per-frame TotalCaptureResult stored. Restore preview repeating request after
-  the last frame. Timeout = 3 s + N×1.2 s; process partial bursts ≥1 frame.
-* **Frame writer.** RAW: compact 16-bit LE little-endian width×height. YUV: planar I420.
-  Synchronous write on camera handler; close image immediately. Cache frames under
-  `cacheDir/burst-<id>/`.
+* **Burst lock.** Wait up to 1.5 s for an AE-converged preview metering result (or take the
+  latest result at timeout). Capture exposure, ISO, frame duration, focus distance, WB gains
+  and CCM from that result. If MANUAL_SENSOR and MANUAL_POST_PROCESSING are advertised:
+  CONTROL_AE_MODE OFF with fixed SENSOR_EXPOSURE_TIME / SENSOR_SENSITIVITY /
+  SENSOR_FRAME_DURATION, AWB lock flag on, AF OFF with the captured focus distance (0 = infinity
+  when auto Moon focus is on). Otherwise fall back to AE_MODE ON with AE_LOCK/AWB_LOCK flags and
+  record a warning. For YUV also request EDGE_MODE_OFF, NOISE_REDUCTION_MODE_MINIMAL and
+  COLOR_CORRECTION_ABERRATION_MODE_OFF. Capture N requests (TEMPLATE_STILL_CAPTURE, full sensor
+  crop, OIS on if supported) with per-frame TotalCaptureResult stored; timeout =
+  max(12 s, 2.6 s × N) + 350 ms grace; partial bursts ≥ 1 frame are processed. Preview repeating
+  request is restored after the burst. EV bias from the selected mode (Moon −1.7 EV, Low light
+  −0.3 EV) is applied to preview before the burst; bursts add extra frames for Low light and
+  Tripod (+2 each, cap 12).
+* **Frame writer.** RAW: compact 16-bit LE little-endian width×height (row stride stripped).
+  YUV: compact planar I420 (half-res U/V, pixel stride handled). Synchronous write on camera
+  handler; close image immediately. Cache frames under `cacheDir/burst-<timestamp>/`.
 * **Preview zoom.** `SCALER_CROP_REGION`: centered or subject-centred; size = activeArray /
   zoomWithinLens (aspect kept to active array); clamped. OIS stays enabled for preview; video
   stabilisation disabled for stills to avoid unknown crop metadata (documented). No sensor
@@ -387,21 +397,21 @@ the stock camera's output.
   advertised range; OIS state shown; focus lock optional button. No flash in v1 (zoom subjects
   are distant; documented).
 * **Stability.** Gyroscope (if present) at SENSOR_DELAY_GAME; stability = RMS angular speed over
-  last 400 ms below 0.045 rad/s (or pixel-equivalent threshold scaled by focal length). If
-  unstable and Auto-steady-wait is on, shutter starts a countdown (max 2 s) and captures as soon
-  as a stable window occurs or the countdown ends. Indicator is measured, not decorative.
-* **Tracking / framing.** Optional subject tracker: when user taps "track" (long-press or
-  button), store a 24×24 normalized patch around tap from the preview snapshot; every 400 ms
-  run NCC search ±12 % neighborhood on the new snapshot; update tracked center; crop region is
-  biased to keep the tracked point at 55 % of the frame toward the selected framing bias.
-  Lost tracking resets after 3 low-score updates. Overview map: cached 1× full-FOV snapshot
-  from before zoom (refresh button); draws crop rectangle and tracked point. Honest static
-  reference map.
-* **Moon detection.** On each snapshot (when Moon mode or hint enabled): downsample luma to
-  64×48, find brightest compact connected component above threshold; require area fraction
-  0.3–18 %, bbox fill >0.55, roundness (area / π·(w+h)²/16) >0.45, background median < 0.35 of
-  peak, peak > 0.75. Reports confidence; auto-suggests Moon mode; in Moon mode auto sets EV
-  and focus if user allows "Auto moon settings" (default on).
+  the last 400 ms below 0.06 / equivalentZoom rad/s. If unstable and Auto-steady-wait is on,
+  shutter shows a wait overlay (max 2.2 s) and captures as soon as a stable window with ≥5
+  samples occurs or the timeout ends. Indicator is measured, not decorative.
+* **Tracking / framing.** Optional subject tracker: tap in the viewfinder sets the focus/EV
+  point and, when tracking is enabled and a preview snapshot exists, stores a 17×17 zero-mean
+  patch around the tap (160-px snapshot). Each ~650 ms preview snapshot runs an NCC search in a
+  ±16 % neighborhood of the last position; score > 0.55 counts as found, three misses reset
+  tracking. The crop centre bias moves 55 % toward the tracked point each update while zoomed;
+  a marker is drawn at the tracked position. Overview map: static 1× full-FOV preview snapshot
+  cached while the camera is at ~1×, showing the current crop rectangle; honest static map.
+* **Moon detection.** On each preview snapshot (80-px downsample): find the brightest pixel
+  (must be ≥ 0.70), flood-fill a connected component at threshold max(0.58, 0.72 × peak), require
+  area fraction 0.2–25 %, bbox fill > 0.48, roundness 0.62–1.42, peak-to-outside contrast > 0.22
+  and outside mean < 0.55; report confidence and centre. Auto-suggests Moon mode; in Moon mode
+  auto sets EV and infinity focus if "Auto moon settings" is on.
 
 ## 8. UI specification
 
