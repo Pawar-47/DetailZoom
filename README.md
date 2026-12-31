@@ -7,23 +7,28 @@ it, YUV otherwise), and offers an optional, conservative, fully on-device neural
 
 There is no INTERNET permission, no cloud processing, no account and no paid service.
 
-> Status: implementation is in progress. See [docs/PLAN.md](docs/PLAN.md) for the full
-> engineering plan and [docs/RESEARCH.md](docs/RESEARCH.md) for the research decisions.
-> Real-device capture verification requires physical Android hardware and is documented in
+> Status: the app, native reconstruction engine, optional NCNN refinement stage, gallery and
+> comparison UI are implemented. Automated verification covers the Android build/unit tests,
+> synthetic ground-truth engine tests (RAW and YUV paths), and an on-host NCNN inference smoke
+> test; see [docs/PLAN.md](docs/PLAN.md), [docs/RESEARCH.md](docs/RESEARCH.md) and
+> [docs/REAL_WORLD_TEST_RESULTS.md](docs/REAL_WORLD_TEST_RESULTS.md). Physical-device capture
+> quality has **not** been measured yet: it requires real hardware and the protocol in
 > [docs/TEST_PROTOCOL.md](docs/TEST_PROTOCOL.md).
 
 ## Build
 
-Requirements: JDK 17, Android SDK 35, Android NDK 27.x, CMake 3.22+.
+Requirements: JDK 17, Android SDK 35, Android NDK 27.x, CMake 3.22+, network access on the
+first build.
 
 ```bash
 ./gradlew assembleDebug
 ```
 
-The build downloads two pinned, checksum-verified third-party archives on first use:
-
-* ncnn `20250503` Android Vulkan prebuilt package (BSD-3-Clause) for the optional AI stage.
-* `realesr-general-x4v3` ncnn model weights (4.86 MB, Real-ESRGAN BSD-3-Clause weights).
+The first build downloads the pinned ncnn `20250503` Android Vulkan prebuilt package
+(BSD-3-Clause) from GitHub into `app/build/third_party`; the Gradle task fails if that download
+or extraction fails, so a normal APK build always contains the optional AI stage. The
+`realesr-general-x4v3` ncnn model (4.85 MB) is committed under `app/src/main/assets/models/`
+with its licence in `app/src/main/assets/licenses/`.
 
 The APK contains the runtime libraries and the model; the app never downloads anything at
 runtime.

@@ -63,7 +63,7 @@ fun InfoScreen(vm: DetailZoomViewModel, state: CameraUiState) {
             ) {
                 InfoCard("How DetailZoom reconstructs detail") {
                     Text(
-                        "At the shutter, DetailZoom captures a short burst with fixed exposure, white balance and focus. It writes Bayer RAW frames when the camera advertises RAW_SENSOR (otherwise YUV frames), aligns each frame to a reference with phase correlation, robust affine alignment and local tile flow, then merges real samples onto a higher-resolution grid. RAW samples are merged directly from the colour-filter array into RGB without a separate demosaic step; YUV uses luma super-resolution plus guided chroma. Unreliable tiles and moving-object samples are down-weighted so the reference is never replaced by ghosts. Output grid growth is limited to 2× linearly and to the memory/output profile.",
+                        "At the shutter, DetailZoom captures a short burst with fixed exposure, white balance and focus. It writes Bayer RAW frames when the camera advertises RAW_SENSOR (otherwise YUV frames), aligns each frame to a reference with coarse normalised cross-correlation, robust affine Lucas–Kanade alignment and local tile flow, then merges real samples onto a higher-resolution grid. RAW samples are merged directly from the colour-filter array into RGB without a separate demosaic step; YUV uses luma super-resolution plus guided chroma. Unreliable tiles and moving-object samples are down-weighted so the reference is never replaced by ghosts. Output grid growth is limited to 2× linearly and to the memory/output profile.",
                         style = MaterialTheme.typography.bodySmall, color = Paper,
                     )
                 }

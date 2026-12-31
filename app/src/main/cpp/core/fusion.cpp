@@ -240,12 +240,9 @@ void fillChromaHoles(FloatImage& img, const std::vector<uint8_t>& hasData, int i
 float clampScaleGain(float gain) { return std::max(0.05f, std::min(64.0f, gain)); }
 
 // Photometric consistency weight against the reference sample (q = difference / 3-sigma scale).
-// A quadratic core gently down-weights samples that disagree because of interpolation or noise;
-// a steep sixth-power tail rejects gross outliers (moving subjects, occlusions) decisively.
-inline float outlierGateSq(double q2) {
-    double t = q2 * 0.25;
-    return (float)(1.0 / (1.0 + q2 + t * t * t));
-}
+// Quadratic falloff down-weights samples that disagree because of interpolation, noise or local
+// motion, keeping burst averaging and detail recovery stable in static scenes.
+inline float outlierGateSq(double q2) { return (float)(1.0 / (1.0 + q2)); }
 
 inline float outlierGate(double q) { return outlierGateSq(q * q); }
 
@@ -682,16 +679,27 @@ bool fuseRaw(const Job& job, const RawCalibration& cal, const RawFrameData& refR
             if (wc > 1e-4f) acc[i] = acc[i] / wc - accG[i];
             else acc[i] = 0.0f;
         }
+        // Reference-anchored colour-difference prior at every HR pixel (WB-linear, pre-CCM).
+        // It initialises and fills pixels no burst frame sampled, so colour stays faithful to the
+        // reference rather than bleeding across edges or defaulting to neutral grey.
         FloatImage diff(outW, outH, 0.0f);
-        // R/B samples are half as dense as green (one site per 2x2 CFA cell each). Up-weight the
-        // colour-difference data so the regulariser fills gaps instead of blurring colour edges.
-        solveGuided(acc, wFixed, greenGuide01, diff, kSolverLambda, kSolverIterations, 4.0f);
+        for (int v = 0; v < outH; ++v) {
+            double refY = cropOriginY + (v + 0.5) / geo.sy;
+            for (int u = 0; u < outW; ++u) {
+                double refX = cropOriginX + (u + 0.5) / geo.sx;
+                float g = sampleRawChannelNorm(refRaw, cal.cfa, cal.black[1], cal.white, 1, refX, refY) *
+                          (float)cal.wb[1];
+                float c = sampleRawChannelNorm(refRaw, cal.cfa, cal.black[channel], cal.white, channel,
+                                               refX, refY) * (float)cal.wb[channel];
+                diff.at(u, v) = c - g;
+            }
+        }
+        solveGuided(acc, wFixed, greenGuide01, diff);
         for (size_t i = 0; i < n; ++i) {
             float v = accG[i] + diff.data[i];
             // Allow slight negative values for the CCM, but prevent runaway extrapolation.
             acc[i] = std::max(-0.25f * std::max(0.05f, accG[i]), std::min(2.0f, v));
         }
-        (void)channel;
     };
     reportProgress(progress, "Propagating colour detail", 0.55f);
     solveColor(accR, wR, 0);

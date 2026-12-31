@@ -307,6 +307,13 @@ def run_case(cli: Path, case_dir: Path, artifact_dir: Path) -> dict:
 
     reasons: list[str] = []
     klass = result.get("result.class")
+    # Exposure honesty: for the linear-scene RAW cases both the single-frame baseline and the
+    # reconstruction must be exposed like the ground truth, otherwise PSNR gains are confounded.
+    if meta.get("linearScene") and not meta.get("carMoving"):
+        if abs(metrics["meanBaseline"] - metrics["meanGt"]) > 0.05:
+            reasons.append(f"baseline exposure differs from GT ({metrics['meanBaseline']:.3f} vs {metrics['meanGt']:.3f})")
+        if abs(metrics["meanRecon"] - metrics["meanGt"]) > 0.05:
+            reasons.append(f"recon exposure differs from GT ({metrics['meanRecon']:.3f} vs {metrics['meanGt']:.3f})")
     if meta["name"] == "raw_static":
         if klass != "super_resolution":
             reasons.append(f"class={klass}, expected super_resolution")
