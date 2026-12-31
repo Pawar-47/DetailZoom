@@ -1,0 +1,19 @@
+# Gradle / Android
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Native / CI scratch
+native-tests/build/
+ci-out/
+third_party/ncnn/
+third_party/models/
+
+# OS
+.DS_Store
