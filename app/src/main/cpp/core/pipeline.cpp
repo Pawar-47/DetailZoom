@@ -347,6 +347,12 @@ static ProcessOutcome runPipelineImpl(const std::string& jobPath, const Progress
                 outcome.diag.add(prefix + "shiftX", ev.warp.shiftInputX, 4);
                 outcome.diag.add(prefix + "shiftY", ev.warp.shiftInputY, 4);
                 outcome.diag.add(prefix + "weight", ev.weight, 4);
+                outcome.diag.add(prefix + "coarseX", ev.warp.coarseDxGuide * guideToInput, 4);
+                outcome.diag.add(prefix + "coarseY", ev.warp.coarseDyGuide * guideToInput, 4);
+                outcome.diag.add(prefix + "a00", ev.warp.A[0], 6);
+                outcome.diag.add(prefix + "a01", ev.warp.A[1], 6);
+                outcome.diag.add(prefix + "a10", ev.warp.A[2], 6);
+                outcome.diag.add(prefix + "a11", ev.warp.A[3], 6);
             }
         }
         int used = (int)usedIdx.size();

@@ -509,6 +509,8 @@ bool estimateFrameWarp(const FloatImage& refGuide, const FloatImage& frameGuide,
         coarseConf = 0.0;
     }
     out.coarseConfidence = coarseConf;
+    out.coarseDxGuide = coarseDxGuide;
+    out.coarseDyGuide = coarseDyGuide;
 
     // Convert guide-pixel coarse shift to the coarsest working level pixels.
     const FloatImage& coarseRef = refNorm.back();

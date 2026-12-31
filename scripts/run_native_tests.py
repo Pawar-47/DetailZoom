@@ -231,7 +231,10 @@ def run_case(cli: Path, case_dir: Path, artifact_dir: Path) -> dict:
             max_err = max(max_err, abs(est_x - exp_x), abs(est_y - exp_y))
             checked += 1
             checks.append({"frame": i, "est": [round(est_x, 3), round(est_y, 3)],
-                           "expected": [round(exp_x, 3), round(exp_y, 3)]})
+                           "expected": [round(exp_x, 3), round(exp_y, 3)],
+                           "coarse": [result.get(f"frame.{i}.coarseX"), result.get(f"frame.{i}.coarseY")],
+                           "A": [result.get(f"frame.{i}.a00"), result.get(f"frame.{i}.a01"),
+                                 result.get(f"frame.{i}.a10"), result.get(f"frame.{i}.a11")]})
         metrics["alignmentMaxErrorPx"] = round(max_err, 4)
         metrics["alignmentCheckedFrames"] = checked
         metrics["alignmentChecks"] = checks

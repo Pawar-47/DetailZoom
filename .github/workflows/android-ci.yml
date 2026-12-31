@@ -53,6 +53,13 @@ jobs:
             fi
             echo "===== CONTEXT AFTER FIRST ERROR ====="
             grep -n -A 6 -m 12 -E "^e: |error:|Execution failed|What went wrong" gradle-build.log | head -n 140 || true
+            if [ -d app/build/test-results/testDebugUnitTest ]; then
+              echo "===== FAILED JVM TESTS ====="
+              grep -R -n -A 4 "<failure" app/build/test-results/testDebugUnitTest | head -n 80 | tee test-failures.txt || true
+              if [ -f test-failures.txt ]; then
+                while IFS= read -r line; do echo "::error title=Unit test failure::${line//%/%%}"; done < test-failures.txt
+              fi
+            fi
           fi
           exit "$status"
 

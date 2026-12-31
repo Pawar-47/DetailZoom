@@ -444,10 +444,8 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
             float r = toneCurveSrgb(rgb[0], tone.gain);
             float g = toneCurveSrgb(rgb[1], tone.gain);
             float b = toneCurveSrgb(rgb[2], tone.gain);
-            if (((u + v) & 31) == 0) {
-                debugOutSum += (clamp01(r) + clamp01(g) + clamp01(b)) / 3.0;
-                ++debugOutCount;
-            }
+            debugOutSum += (clamp01(r) + clamp01(g) + clamp01(b)) / 3.0;
+            ++debugOutCount;
             writePixelRgb(img, idx, r, g, b);
         }
         if ((v & 63) == 0) {

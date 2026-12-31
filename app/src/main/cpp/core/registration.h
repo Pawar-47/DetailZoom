@@ -33,6 +33,8 @@ struct FrameWarp {
     double shiftInputY = 0.0;
     double shiftGuideX = 0.0;
     double shiftGuideY = 0.0;
+    double coarseDxGuide = 0.0;
+    double coarseDyGuide = 0.0;
     std::string rejectReason;
 
     void invertPoint(double qx, double qy, double& px, double& py) const;
