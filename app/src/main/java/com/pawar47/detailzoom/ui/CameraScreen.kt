@@ -396,7 +396,9 @@ fun CameraScreen(vm: DetailZoomViewModel, state: CameraUiState) {
                             val rot = info?.let {
                                 Orientation.outputRotationDegrees(it.sensorOrientation, Orientation.displayRotationDegrees(context))
                             } ?: 0
-                            val r = Orientation.sensorRectToUpright(x0, y0, x1, y1, rot)
+                            val r = Orientation.sensorRectToUpright(
+                                x0.toDouble(), y0.toDouble(), x1.toDouble(), y1.toDouble(), rot
+                            )
                             drawRect(
                                 color = Brass,
                                 topLeft = Offset(r[0] * size.width, r[1] * size.height),

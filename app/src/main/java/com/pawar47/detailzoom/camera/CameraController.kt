@@ -227,6 +227,12 @@ class CameraController(
     fun attachPreview(texture: SurfaceTexture, width: Int, height: Int) {
         cameraHandler.post {
             previewTexture = texture
+            // Camera2 takes the preview stream size from the SurfaceTexture's default buffer
+            // size. Without setting it explicitly the stream inherited the portrait view size
+            // instead of the supported landscape preview size, which rotated/distorted preview.
+            if (previewSize.width > 0 && previewSize.height > 0) {
+                texture.setDefaultBufferSize(previewSize.width, previewSize.height)
+            }
             previewSurface?.release()
             previewSurface = Surface(texture)
             if (openParams != null && cameraDevice == null && !opening) {
@@ -476,6 +482,11 @@ class CameraController(
         // Preview size: 4:3, <= ~2 MP for bandwidth.
         val previewSizes = (map.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty())
         previewSize = choosePreviewSize(previewSizes)
+        previewTexture?.let { tex ->
+            tex.setDefaultBufferSize(previewSize.width, previewSize.height)
+            previewSurface?.release()
+            previewSurface = Surface(tex)
+        }
 
         // Capture format and size.
         val rawSizes = map.getOutputSizes(ImageFormat.RAW_SENSOR)?.toList().orEmpty()

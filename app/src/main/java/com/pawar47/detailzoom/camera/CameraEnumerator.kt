@@ -106,13 +106,30 @@ class CameraEnumerator(private val context: Context) {
             ) {
                 if (!seen.add(id)) return
                 val opt = buildLens(id, fallbackId, chars, inherited, mainFocal35, forcedFocal, forcedFocal35) ?: return
-                if (opt.equivZoom < 0.35 || opt.equivZoom > 25.0) return
+                if (opt.equivZoom < 0.25 || opt.equivZoom > 30.0) return
                 out.add(opt)
+            }
+
+            // Map physical IDs to their logical parent (some OEMs list physical camera IDs as
+            // top-level cameras too, and opening them directly can fail; keep the parent as a
+            // fallback in that case).
+            val logicalParents = HashMap<String, TopCamera>()
+            for (t in topBack) {
+                if (!t.logical) continue
+                val pids = try {
+                    t.chars.physicalCameraIds
+                } catch (e: Exception) {
+                    emptySet<String>()
+                }
+                for (pid in pids) {
+                    if (pid != t.id) logicalParents.putIfAbsent(pid, t)
+                }
             }
 
             // Top-level back cameras (logical cameras or standalone physical cameras).
             for (t in topBack) {
-                addOption(t.id, null, t.chars, null, t.focal, t.focal35)
+                val parent = logicalParents[t.id]
+                addOption(t.id, parent?.id, t.chars, parent?.chars, t.focal, t.focal35)
             }
 
             // Physical back cameras exposed inside a logical multi-camera (Samsung, Pixel, etc.).
