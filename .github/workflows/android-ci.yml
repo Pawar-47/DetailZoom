@@ -104,6 +104,9 @@ jobs:
           cmake -S native-tests -B native-tests/build -DCMAKE_BUILD_TYPE=Release
           cmake --build native-tests/build -j"$(nproc)"
 
+      - name: Host self-test (output rotation)
+        run: native-tests/build/detailzoom_cli --selftest
+
       - name: Generate synthetic bursts and run objective gates
         run: |
           python scripts/run_native_tests.py --cli native-tests/build/detailzoom_cli --generate \

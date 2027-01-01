@@ -355,6 +355,7 @@ OutputGeometry computeOutputGeometry(const Job& job) {
     geo.sx = (double)outW / job.cropW;
     geo.sy = (double)outH / job.cropH;
     geo.scale = std::min(geo.sx, geo.sy);
+    geo.rotationDeg = job.rotationDeg;
     return geo;
 }
 
@@ -468,7 +469,7 @@ bool generateRawBaseline(const Job& job, const RawFrameData& refRaw, const RawCa
     if (diag) {
         diag->add("debug.baselineOutMean", debugOutCount ? debugOutSum / debugOutCount : 0.0, 6);
     }
-    return writeRgba(outPath, img);
+    return writeRgbaRotated(outPath, img, geo.rotationDeg);
 }
 
 bool generateYuvBaseline(const Job& job, const YuvFrameData& refYuv, const FloatImage& refGuide,
@@ -494,7 +495,7 @@ bool generateYuvBaseline(const Job& job, const YuvFrameData& refYuv, const Float
         }
     }
     reportProgress(progress, "Building original baseline", 0.98f);
-    return writeRgba(outPath, img);
+    return writeRgbaRotated(outPath, img, geo.rotationDeg);
 }
 
 bool fuseRaw(const Job& job, const RawCalibration& cal, const RawFrameData& refRaw,
@@ -637,19 +638,33 @@ bool fuseRaw(const Job& job, const RawCalibration& cal, const RawFrameData& refR
             if (wc > 1e-4f) acc[i] = acc[i] / wc - accG[i];
             else acc[i] = 0.0f;
         }
-        // Reference-anchored colour-difference prior at every HR pixel (WB-linear, pre-CCM).
-        // It initialises and fills pixels no burst frame sampled, so colour stays faithful to the
-        // reference rather than bleeding across edges or defaulting to neutral grey.
-        FloatImage diff(outW, outH, 0.0f);
-        for (int v = 0; v < outH; ++v) {
-            double refY = cropOriginY + (v + 0.5) / geo.sy;
-            for (int u = 0; u < outW; ++u) {
-                double refX = cropOriginX + (u + 0.5) / geo.sx;
+        // Reference-anchored colour-difference prior (WB-linear, pre-CCM), evaluated on a coarse
+        // grid and bilinearly resampled. It initialises and fills pixels no burst frame sampled,
+        // so colour stays faithful to the reference without raw lookups at every output pixel
+        // (important when the output grid is filled to 12 MP at high zoom).
+        const int maxGrid = 384;
+        const int gridW = std::max(2, std::min(outW, maxGrid));
+        const int gridH = std::max(2, std::min(outH, maxGrid));
+        FloatImage priorGrid(gridW, gridH, 0.0f);
+        for (int gy = 0; gy < gridH; ++gy) {
+            double fy = (gy + 0.5) * outH / gridH - 0.5;
+            double refY = cropOriginY + (fy + 0.5) / geo.sy;
+            for (int gx = 0; gx < gridW; ++gx) {
+                double fx = (gx + 0.5) * outW / gridW - 0.5;
+                double refX = cropOriginX + (fx + 0.5) / geo.sx;
                 float g = sampleRawChannelNorm(refRaw, cal.cfa, cal.black[1], cal.white, 1, refX, refY) *
                           (float)cal.wb[1];
                 float c = sampleRawChannelNorm(refRaw, cal.cfa, cal.black[channel], cal.white, channel,
                                                refX, refY) * (float)cal.wb[channel];
-                diff.at(u, v) = c - g;
+                priorGrid.at(gx, gy) = c - g;
+            }
+        }
+        FloatImage diff(outW, outH, 0.0f);
+        for (int v = 0; v < outH; ++v) {
+            float gv = (float)((v + 0.5) * gridH / (double)outH - 0.5);
+            for (int u = 0; u < outW; ++u) {
+                float gu = (float)((u + 0.5) * gridW / (double)outW - 0.5);
+                diff.data[(size_t)v * outW + u] = sampleBilinear(priorGrid, gu, gv, true);
             }
         }
         solveGuided(acc, wFixed, greenGuide01, diff);
@@ -703,7 +718,7 @@ bool fuseRaw(const Job& job, const RawCalibration& cal, const RawFrameData& refR
 
     finishRawRgba(img, cal, mode);
     reportProgress(progress, "Rendering photograph", 0.88f);
-    return writeRgba(outPath, img);
+    return writeRgbaRotated(outPath, img, geo.rotationDeg);
 }
 
 bool fuseYuv(const Job& job, const YuvFrameData& refYuv, const FloatImage& refGuide,
@@ -987,7 +1002,7 @@ bool fuseYuv(const Job& job, const YuvFrameData& refYuv, const FloatImage& refGu
     accY.clear(); accY.shrink_to_fit();
     if (mode == "moon") applyRestrainedLunarContrast(img, 0.16f);
     reportProgress(progress, "Rendering photograph", 0.88f);
-    return writeRgba(outPath, img);
+    return writeRgbaRotated(outPath, img, geo.rotationDeg);
 }
 
 void applyRestrainedLunarContrast(RgbaImage& img, float strength) {

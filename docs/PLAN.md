@@ -55,7 +55,7 @@ repository. Therefore no existing behaviour is at risk, and every file below is 
 | R13 | No invented detail presented as optical | Save baseline/recon/final separately; metadata + UI disclosure; AI label | Storage checks; compare screen; docs |
 | R14 | Adaptive zoom/hardware inspection | Enumerate logical + physical back cameras; focal lengths, active array, RAW, YUV sizes, burst/OIS/AF/AE/AWB, manual sensor, flash; runtime device profile | Unit tests for classification/zoom math; info panel shows actual dump |
 | R15 | Use telephoto when appropriate; main otherwise; cautious multi-camera fusion | Explicit lens options (main, tele) from physical cameras; physical camera open with logical fallback; no cross-camera pixel fusion claimed | Enumeration code; OnePlus 7T / Mi 10T Lite protocol |
-| R16 | Honest zoom range, type labels | Dynamic max zoom from capture pixels and 2× SR limit; labels Optical/Computational; no fixed 100× | Unit tests; UI badges |
+| R16 | Honest zoom range, type labels | All back lenses identified (ultra-wide/main/tele); physical cameras that the OS will not open directly fall back to the logical camera with a stated matching crop; stops up to 100× equivalent, labelled Optical / Sensor crop + multi-frame SR / Digital crop + multi-frame SR (upscaled); output grid fills the profile pixel cap | Unit tests; UI badges |
 | R17 | Responsive live preview | Camera2 repeating preview + crop-region zoom only; gyro and occasional small snapshots for stability/moon/tracking; no full pipeline in preview | Code review; device profile checks |
 | R18 | Separate higher-quality still pipeline | Full burst + native reconstruction only on shutter | Architecture; device tests |
 | R19 | Preview does not imply detail already recovered | UI says "Burst preview"; final result shown after processing; no fake live enhancement | UI code; screenshots (not run in CI) |
@@ -123,9 +123,10 @@ Full notes are in [RESEARCH.md](RESEARCH.md). Decisions that shape the code:
    available, Android 10+ covers target devices (OnePlus 7T shipped Android 10, Mi 10T Lite
    Android 11). Devices below API 29 are not supported (documented limitation).
 8. **Burst size and output size from profile.** High: 12 MP output, RAW 10 frames; Mid: 8 MP,
-   RAW 7; Low: 6 MP, RAW 5. Output pixel cap is fixed, so scale = min(2, sqrt(cap/cropPixels)).
-   At 2× zoom on a 12 MP sensor this yields 2× scale and 12 MP output. Low-light/tripod add up
-   to +3 frames (cap 12).
+   RAW 7; Low: 6 MP, RAW 5. The output grid always fills the profile cap (scale =
+   sqrt(cap/cropPixels), up to 256×) so a zoomed photo is saved at 12/8/6 MP rather than shrinking
+   with crop factor: the engine keeps its 2× reconstruction core and fills the rest by guided
+   interpolation, labelled as upscaled beyond 2×. Low-light/tripod add up to +2 frames (cap 12).
 9. **Storage.** MediaStore `Pictures/DetailZoom`; names include session id, variant and mode.
    Baseline, reconstruction and final saved separately. Index in app files for gallery UI;
    images survive app data clear; no storage permission.
@@ -392,7 +393,12 @@ then CCM and tone. YUV: bicubic luma, bilinear chroma. Saved as `_original.jpg` 
 * **Preview zoom.** `SCALER_CROP_REGION`: centered or subject-centred; size = activeArray /
   zoomWithinLens (aspect kept to active array); clamped. OIS stays enabled for preview; video
   stabilisation disabled for stills to avoid unknown crop metadata (documented). No sensor
-  switching during pinch; lens chosen by chip/stops.
+  switching during pinch; lens chosen by chips/stops. Preview orientation follows Camera2Basic
+  `configureTransform` (display rotation only; the camera buffer already carries the natural
+  orientation transform) and the viewfinder aspect is the upright preview aspect. Saved outputs
+  are rotated clockwise by `(sensorOrientation - displayRotation + 360) % 360` before saving so
+  photos and the compare view are upright. Tap/tracker coordinates are mapped from upright
+  preview axes to sensor axes before crop mapping.
 * **Camera features.** Tap-to-focus/EV region mapped to active array; EV slider within
   advertised range; OIS state shown; focus lock optional button. No flash in v1 (zoom subjects
   are distant; documented).

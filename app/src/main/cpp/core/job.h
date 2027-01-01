@@ -29,6 +29,7 @@ struct Job {
     int cropH = 0;
     double desiredScale = 2.0;
     int maxOutputPixels = 12'000'000;
+    int rotationDeg = 0;
     std::string mode = "super";
     bool aiEnabled = false;
     double aiAlpha = 0.35;

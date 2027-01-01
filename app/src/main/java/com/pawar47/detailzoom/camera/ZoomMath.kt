@@ -8,38 +8,52 @@ import kotlin.math.sqrt
 /**
  * Zoom range math shared by the UI and tests.
  *
- * The output grid is grown up to 2x linearly from real samples. To keep the reconstructed image
- * useful (at least ~2.5 MP) we limit crop zoom per lens: maxWithinLens = 2 * sqrt(inputPixels / 2.5 MP).
- * Overall zoom is additionally capped at 12x equivalent. No 20x/50x/100x marketing range.
+ * A lens's native field of view is its optical zoom. Cropping the sensor by 2x linearly (4x area)
+ * is the multi-frame super-resolution range where the reconstruction still has a useful pixel
+ * budget (at least ~2.5 MP). Beyond that, cropping continues as digital/hybrid zoom up to
+ * MAX_OVERALL_ZOOM (100x equivalent): the engine still fuses real samples and reconstructs 2x,
+ * then fills the remaining output grid by guided interpolation, which the UI labels as digital
+ * crop + upscale rather than claiming new optical detail.
  */
 object ZoomMath {
     const val MIN_OUTPUT_PIXELS_FOR_SR = 2_500_000.0
     const val MAX_LINEAR_SR = 2.0
-    const val MAX_OVERALL_ZOOM = 12.0
+    const val MAX_OVERALL_ZOOM = 100.0
     private const val MIN_WITHIN_LENS = 1.35
+    private const val MAX_WITHIN_LENS = 200.0
+    private val OVERALL_CANDIDATES = listOf(1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 7.0, 10.0, 15.0, 20.0, 30.0, 50.0, 70.0, 100.0)
 
-    fun maxWithinLens(inputPixels: Long): Double {
+    /** Within-lens zoom at which the 2x reconstruction still produces about 2.5 MP or more. */
+    fun srWithinLens(inputPixels: Long): Double {
         val pixels = max(1L, inputPixels).toDouble()
         val limit = MAX_LINEAR_SR * sqrt(pixels / MIN_OUTPUT_PIXELS_FOR_SR)
         return max(MIN_WITHIN_LENS, min(6.0, limit))
     }
 
-    fun maxOverallZoom(lensEquiv: Double, inputPixels: Long): Double {
-        val within = min(maxWithinLens(inputPixels), MAX_OVERALL_ZOOM / max(1.0, lensEquiv))
-        return max(lensEquiv, lensEquiv * max(MIN_WITHIN_LENS * 0.75, within))
+    /** Maximum within-lens zoom: enough for MAX_OVERALL_ZOOM equivalent on this lens. */
+    fun maxWithinLens(lensEquiv: Double, inputPixels: Long): Double {
+        val equiv = max(0.1, lensEquiv)
+        val forTotal = MAX_OVERALL_ZOOM / equiv
+        return max(1.0, min(MAX_WITHIN_LENS, max(srWithinLens(inputPixels), forTotal)))
     }
 
-    /** Relative zoom stops (within the selected lens). */
+    fun maxOverallZoom(lensEquiv: Double, inputPixels: Long): Double {
+        val equiv = max(0.1, lensEquiv)
+        return min(MAX_OVERALL_ZOOM, equiv * maxWithinLens(equiv, inputPixels))
+    }
+
+    /** Within-lens zoom stops (1.0 = native field of view of this lens). */
     fun withinLensStops(lensEquiv: Double, inputPixels: Long): List<Double> {
-        val maxWithin = min(maxWithinLens(inputPixels), max(1.0, MAX_OVERALL_ZOOM / max(1.0, lensEquiv)))
-        val candidates = listOf(1.0, 1.5, 2.0, 3.0, 4.0, 5.0, 6.0)
+        val equiv = max(0.1, lensEquiv)
+        val maxWithin = maxWithinLens(equiv, inputPixels)
         val stops = ArrayList<Double>()
         stops.add(1.0)
-        for (c in candidates.drop(1)) {
-            if (c <= maxWithin * 0.93) stops.add(c)
+        for (total in OVERALL_CANDIDATES) {
+            val within = total / equiv
+            if (within > 1.04 && within < maxWithin - 0.02) stops.add(within)
         }
-        if (stops.none { abs(it - maxWithin) < 0.05 }) stops.add(maxWithin)
-        return stops.distinct().sorted()
+        if (maxWithin > 1.05) stops.add(maxWithin)
+        return stops.map { Math.round(it * 10000.0) / 10000.0 }.distinct().sorted()
     }
 
     fun overallZoom(lensEquiv: Double, withinLens: Double): Double = lensEquiv * withinLens
@@ -70,7 +84,7 @@ object ZoomMath {
     }
 
     fun displayZoom(value: Double): String {
-        val rounded = if (value >= 9.95) value else Math.round(value * 10.0) / 10.0
+        val rounded = if (value >= 9.95) Math.round(value).toDouble() else Math.round(value * 10.0) / 10.0
         return if (abs(rounded - Math.round(rounded)) < 0.05) {
             "${Math.round(rounded)}×"
         } else {
@@ -78,12 +92,17 @@ object ZoomMath {
         }
     }
 
-    /** Set of zoom-type labels that are truthful for a given lens/zoom. */
-    fun zoomTypeLabel(lensEquiv: Double, withinLens: Double, isTeleLens: Boolean): String {
+    /**
+     * Truthful zoom-type label for the current lens and within-lens zoom.
+     * srWithinLimit is srWithinLens(capturePixels) of the opened camera.
+     */
+    fun zoomTypeLabel(lensEquiv: Double, withinLens: Double, isTeleLens: Boolean, srWithinLimit: Double = 4.0): String {
         return when {
             withinLens <= 1.06 && isTeleLens -> "Optical tele"
+            withinLens <= 1.06 && lensEquiv < 0.8 -> "Optical ultra-wide"
             withinLens <= 1.06 -> "Optical main"
-            else -> "Sensor crop + multi-frame SR"
+            withinLens <= srWithinLimit + 0.001 -> "Sensor crop + multi-frame SR"
+            else -> "Digital crop + multi-frame SR (upscaled)"
         }
     }
 }

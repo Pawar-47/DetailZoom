@@ -166,12 +166,17 @@ static ProcessOutcome runPipelineImpl(const std::string& jobPath, const Progress
             outcome.diag.add("error", outcome.error);
             return finish();
         }
-        outcome.outW = geo.outW;
-        outcome.outH = geo.outH;
-        outcome.diag.add("result.outputWidth", geo.outW);
-        outcome.diag.add("result.outputHeight", geo.outH);
+        const bool swapDims = (geo.rotationDeg == 90 || geo.rotationDeg == 270);
+        const int fileW = swapDims ? geo.outH : geo.outW;
+        const int fileH = swapDims ? geo.outW : geo.outH;
+        outcome.outW = fileW;
+        outcome.outH = fileH;
+        outcome.diag.add("result.outputWidth", fileW);
+        outcome.diag.add("result.outputHeight", fileH);
+        outcome.diag.add("result.rotationDeg", geo.rotationDeg);
         outcome.diag.add("result.scaleX", geo.sx);
         outcome.diag.add("result.scaleY", geo.sy);
+        outcome.diag.add("result.upscaled", geo.scale > 2.05);
         outcome.diag.add("result.format", job.format);
         outcome.diag.add("result.mode", job.mode);
         outcome.diag.add("frames.requested", frameCount);
@@ -446,7 +451,7 @@ static ProcessOutcome runPipelineImpl(const std::string& jobPath, const Progress
         bool aiUsed = false;
         if (job.aiEnabled && !job.aiParam.empty() && !job.aiBin.empty()) {
             Diag aiDiag;
-            AiRefineResult ai = refineWithAi(reconPath, finalPath, geo.outW, geo.outH, job.aiAlpha, job.aiParam,
+            AiRefineResult ai = refineWithAi(reconPath, finalPath, fileW, fileH, job.aiAlpha, job.aiParam,
                                              job.aiBin, aiDiag, mapProgress(progress, 0.74f, 0.94f));
             outcome.diag.add("ai.requested", true);
             outcome.diag.add("ai.status", ai.status);

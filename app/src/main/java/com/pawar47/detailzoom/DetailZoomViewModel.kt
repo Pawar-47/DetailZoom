@@ -16,6 +16,7 @@ import com.pawar47.detailzoom.camera.LensOption
 import com.pawar47.detailzoom.camera.MoonDetection
 import com.pawar47.detailzoom.camera.MoonDetector
 import com.pawar47.detailzoom.camera.OpenedCameraInfo
+import com.pawar47.detailzoom.camera.Orientation
 import com.pawar47.detailzoom.camera.ProcessingProfile
 import com.pawar47.detailzoom.camera.SubjectTracker
 import com.pawar47.detailzoom.camera.TrackResult
@@ -45,6 +46,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -102,6 +104,7 @@ class DetailZoomViewModel(app: Application) : AndroidViewModel(app), CameraContr
     private var biasX = 0.0
     private var biasY = 0.0
     private var lastAppliedEvIndex = Int.MIN_VALUE
+    private var previewRotationDeg = 90
     private var captureInFlight = false
     private var modelParam: File? = null
     private var modelBin: File? = null
@@ -124,14 +127,14 @@ class DetailZoomViewModel(app: Application) : AndroidViewModel(app), CameraContr
 
     init {
         val enumeration: CameraEnumeration = enumerator.enumerate()
-        val mainLens = enumeration.lenses.firstOrNull()
+        val mainLens = enumeration.lenses.minByOrNull { abs(it.equivZoom - 1.0) } ?: enumeration.lenses.firstOrNull()
         val settings = settingsStore.load(
             profile,
             mainLens?.aeCompMin ?: -12,
             mainLens?.aeCompMax ?: 12,
         )
         val initialPixels = mainLens?.let { estimateInputPixels(it) } ?: 12_000_000L
-        val stops = ZoomMath.withinLensStops(1.0, initialPixels)
+        val stops = ZoomMath.withinLensStops(mainLens?.equivZoom ?: 1.0, initialPixels)
         val note = enumeration.error ?: if (mainLens != null && !mainLens.supportsRaw) {
             "RAW is not advertised by this camera. DetailZoom will use a YUV burst path and report it."
         } else null
@@ -181,7 +184,9 @@ class DetailZoomViewModel(app: Application) : AndroidViewModel(app), CameraContr
 
     private fun currentLens(): LensOption? {
         val s = _state.value
-        return s.lenses.firstOrNull { it.id == s.selectedLensId } ?: s.lenses.firstOrNull()
+        return s.lenses.firstOrNull { it.id == s.selectedLensId }
+            ?: s.lenses.minByOrNull { abs(it.equivZoom - 1.0) }
+            ?: s.lenses.firstOrNull()
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -224,12 +229,15 @@ class DetailZoomViewModel(app: Application) : AndroidViewModel(app), CameraContr
     // ---------------------------------------------------------------------------------------------
 
     override fun onCameraOpened(info: OpenedCameraInfo) {
+        val displayDeg = Orientation.displayRotationDegrees(getApplication<android.app.Application>())
+        previewRotationDeg = Orientation.outputRotationDegrees(info.sensorOrientation, displayDeg)
         val stops = ZoomMath.withinLensStops(info.effectiveEquivZoom, info.capturePixels)
         val maxWithin = stops.lastOrNull() ?: 1.0
+        val initialZoom = info.initialZoomWithin.coerceIn(1.0, max(1.0, maxWithin))
         tracker.clear()
         biasX = 0.0
         biasY = 0.0
-        gyroMonitor.setLensEquivalentZoom(info.effectiveEquivZoom)
+        gyroMonitor.setLensEquivalentZoom(info.effectiveEquivZoom * initialZoom)
         val notes = listOfNotNull(
             info.fallbackNote,
             info.rawNote,
@@ -240,7 +248,7 @@ class DetailZoomViewModel(app: Application) : AndroidViewModel(app), CameraContr
             it.copy(
                 openedInfo = info,
                 effectiveEquivZoom = info.effectiveEquivZoom,
-                zoomWithinLens = 1.0,
+                zoomWithinLens = initialZoom,
                 biasX = 0.0,
                 biasY = 0.0,
                 zoomStops = stops,
@@ -253,7 +261,7 @@ class DetailZoomViewModel(app: Application) : AndroidViewModel(app), CameraContr
                 waitFraction = 0f,
             )
         }
-        controller.setZoom(1.0, 0.0, 0.0)
+        controller.setZoom(initialZoom, 0.0, 0.0)
         val effectiveEv = computeEffectiveEvIndex(_state.value.mode)
         controller.setEvIndex(effectiveEv)
         lastAppliedEvIndex = effectiveEv
@@ -322,6 +330,7 @@ class DetailZoomViewModel(app: Application) : AndroidViewModel(app), CameraContr
         }
         biasX = target.first
         biasY = target.second
+        gyroMonitor.setLensEquivalentZoom(s.effectiveEquivZoom * z)
         _state.update { it.copy(zoomWithinLens = z, biasX = biasX, biasY = biasY) }
         controller.setZoom(z, biasX, biasY)
     }
@@ -340,14 +349,19 @@ class DetailZoomViewModel(app: Application) : AndroidViewModel(app), CameraContr
 
     fun onFocusTap(nx: Float, ny: Float) {
         if (captureInFlight) return
-        controller.focusAt(nx, ny)
+        // Tap coordinates are in the upright on-screen preview; convert to sensor raster axes
+        // before mapping into the crop region (otherwise tap-to-focus and tracking miss on
+        // 90/270-degree sensors).
+        val sx = Orientation.uprightToSensorX(nx.toDouble(), ny.toDouble(), previewRotationDeg).toFloat()
+        val sy = Orientation.uprightToSensorY(nx.toDouble(), ny.toDouble(), previewRotationDeg).toFloat()
+        controller.focusAt(sx, sy)
         val s = _state.value
         if (!s.settings.subjectTracking) return
         val gray = lastGray ?: return
         if (!tracker.setTarget(gray, nx, ny)) return
         val crop = ZoomMath.cropRect(0, 0, 10000, 10000, s.zoomWithinLens, biasX, biasY)
-        trackFullX = (crop[0] + nx.coerceIn(0f, 1f) * crop[2]) / 10000.0
-        trackFullY = (crop[1] + ny.coerceIn(0f, 1f) * crop[3]) / 10000.0
+        trackFullX = (crop[0] + sx.coerceIn(0f, 1f) * crop[2]) / 10000.0
+        trackFullY = (crop[1] + sy.coerceIn(0f, 1f) * crop[3]) / 10000.0
         if (s.zoomWithinLens > 1.05) {
             val (bx, by) = biasForFullPoint(trackFullX, trackFullY, s.zoomWithinLens)
             biasX = bx
@@ -373,9 +387,11 @@ class DetailZoomViewModel(app: Application) : AndroidViewModel(app), CameraContr
         if (tracker.isActive) {
             val res = tracker.update(gray)
             if (res.found) {
+                val sx = Orientation.uprightToSensorX(res.x.toDouble(), res.y.toDouble(), previewRotationDeg)
+                val sy = Orientation.uprightToSensorY(res.x.toDouble(), res.y.toDouble(), previewRotationDeg)
                 val crop = ZoomMath.cropRect(0, 0, 10000, 10000, s.zoomWithinLens, biasX, biasY)
-                val fullX = (crop[0] + res.x * crop[2]) / 10000.0
-                val fullY = (crop[1] + res.y * crop[3]) / 10000.0
+                val fullX = (crop[0] + sx.coerceIn(0.0, 1.0) * crop[2]) / 10000.0
+                val fullY = (crop[1] + sy.coerceIn(0.0, 1.0) * crop[3]) / 10000.0
                 trackFullX = fullX
                 trackFullY = fullY
                 if (s.zoomWithinLens > 1.05) {
@@ -630,6 +646,7 @@ class DetailZoomViewModel(app: Application) : AndroidViewModel(app), CameraContr
                         aiParam = modelParam,
                         aiBin = modelBin,
                         maxFrames = result.frames.size,
+                        rotationDeg = previewRotationDeg,
                     )
                 }
                 _state.update { it.copy(progress = UiProgress("Preparing reconstruction", 0.15f)) }

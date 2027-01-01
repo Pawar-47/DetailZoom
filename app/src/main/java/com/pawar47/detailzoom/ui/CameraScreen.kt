@@ -103,6 +103,7 @@ import com.pawar47.detailzoom.CameraUiState
 import com.pawar47.detailzoom.DetailZoomViewModel
 import com.pawar47.detailzoom.camera.FormatPreference
 import com.pawar47.detailzoom.camera.GrayFrame
+import com.pawar47.detailzoom.camera.Orientation
 import com.pawar47.detailzoom.camera.ZoomMath
 import com.pawar47.detailzoom.model.CaptureMode
 import com.pawar47.detailzoom.storage.CaptureRecord
@@ -189,7 +190,13 @@ fun CameraScreen(vm: DetailZoomViewModel, state: CameraUiState) {
             val tv = textureView ?: continue
             if (!surfaceReady || tv.width <= 0 || tv.height <= 0) continue
             try {
-                val small = Bitmap.createBitmap(160, 120, Bitmap.Config.ARGB_8888)
+                // Keep the snapshot aspect equal to the upright viewfinder so roundness and
+                // tracking coordinates match what the user sees.
+                val curInfo = vm.state.value.openedInfo ?: continue
+                val curAspect = uprightPreviewAspect(curInfo)
+                val snapW = if (curAspect >= 1f) 160 else 120
+                val snapH = (snapW / curAspect).roundToInt().coerceIn(48, 240)
+                val small = Bitmap.createBitmap(snapW, snapH, Bitmap.Config.ARGB_8888)
                 if (tv.getBitmap(small) != null) {
                     val pixels = IntArray(small.width * small.height)
                     small.getPixels(pixels, 0, small.width, 0, 0, small.width, small.height)
@@ -220,7 +227,7 @@ fun CameraScreen(vm: DetailZoomViewModel, state: CameraUiState) {
     }
 
     val lens = state.lenses.firstOrNull { it.id == state.selectedLensId }
-    val previewAspect = info?.let { it.captureWidth.toFloat() / max(1, it.captureHeight) } ?: (4f / 3f)
+    val previewAspect = uprightPreviewAspect(info)
     val overallZoom = state.effectiveEquivZoom * state.zoomWithinLens
     val isBusy = state.progress != null || state.waitingForSteady
     val format = info?.captureFormat ?: "yuv"
@@ -303,7 +310,12 @@ fun CameraScreen(vm: DetailZoomViewModel, state: CameraUiState) {
                 LaunchedEffect(info?.previewWidth, info?.previewHeight, info?.sensorOrientation, viewSize, surfaceReady) {
                     val tv = textureView
                     if (tv != null && info != null && viewSize.width > 0 && viewSize.height > 0) {
-                        applyPreviewTransform(tv, info.previewWidth, info.previewHeight, info.sensorOrientation, viewSize.width, viewSize.height)
+                        // TextureView already receives the camera buffer rotated upright for the
+                        // device's natural orientation. The extra matrix only compensates for the
+                        // display rotation (Camera2Basic configureTransform), so passing the sensor
+                        // orientation here double-rotated the preview (upside down / sideways).
+                        val displayRot = Orientation.displayRotationDegrees(context)
+                        applyPreviewTransform(tv, info.previewWidth, info.previewHeight, displayRot, viewSize.width, viewSize.height)
                     }
                 }
 
@@ -363,8 +375,8 @@ fun CameraScreen(vm: DetailZoomViewModel, state: CameraUiState) {
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(10.dp)
-                            .width(96.dp)
-                            .aspectRatio(4f / 3f)
+                            .width(84.dp)
+                            .aspectRatio(previewAspect.coerceIn(0.5f, 2.2f))
                             .clip(shape)
                             .background(Color.Black.copy(alpha = 0.55f))
                             .border(1.dp, Color.White.copy(alpha = 0.25f), shape),
@@ -377,11 +389,20 @@ fun CameraScreen(vm: DetailZoomViewModel, state: CameraUiState) {
                         )
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val c = ZoomMath.cropRect(0, 0, 1000, 1000, state.zoomWithinLens, state.biasX, state.biasY)
-                            val l = c[0] / 1000f * size.width
-                            val t = c[1] / 1000f * size.height
-                            val w = c[2] / 1000f * size.width
-                            val h = c[3] / 1000f * size.height
-                            drawRect(color = Brass, topLeft = Offset(l, t), size = Size(w, h), style = Stroke(1.6.dp.toPx()))
+                            val x0 = c[0] / 1000f
+                            val y0 = c[1] / 1000f
+                            val x1 = (c[0] + c[2]) / 1000f
+                            val y1 = (c[1] + c[3]) / 1000f
+                            val rot = info?.let {
+                                Orientation.outputRotationDegrees(it.sensorOrientation, Orientation.displayRotationDegrees(context))
+                            } ?: 0
+                            val r = Orientation.sensorRectToUpright(x0, y0, x1, y1, rot)
+                            drawRect(
+                                color = Brass,
+                                topLeft = Offset(r[0] * size.width, r[1] * size.height),
+                                size = Size(r[2] * size.width, r[3] * size.height),
+                                style = Stroke(1.6.dp.toPx()),
+                            )
                         }
                         Text(
                             "1× ref",
@@ -590,8 +611,9 @@ fun CameraScreen(vm: DetailZoomViewModel, state: CameraUiState) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.weight(1f)) {
                         val teleSelected = lens?.isTele == true && info?.logicalFallback != true
+                        val srLimit = info?.let { ZoomMath.srWithinLens(it.capturePixels) } ?: 4.0
                         Text(
-                            text = ZoomMath.zoomTypeLabel(state.effectiveEquivZoom, state.zoomWithinLens, teleSelected),
+                            text = ZoomMath.zoomTypeLabel(state.effectiveEquivZoom, state.zoomWithinLens, teleSelected, srLimit),
                             style = MaterialTheme.typography.labelMedium,
                             color = Brass,
                         )
@@ -894,22 +916,39 @@ fun IconCircleButton(icon: androidx.compose.ui.graphics.vector.ImageVector, desc
 
 private fun formatEv(ev: Float): String = String.format(Locale.US, "%+.1f EV", ev)
 
-private fun applyPreviewTransform(tv: TextureView, bufferW: Int, bufferH: Int, rotationDeg: Int, viewW: Int, viewH: Int) {
-    if (viewW <= 0 || viewH <= 0 || bufferW <= 0 || bufferH <= 0) return
-    val viewRect = RectF(0f, 0f, viewW.toFloat(), viewH.toFloat())
-    val bufferRect = if (rotationDeg % 180 != 0) {
-        RectF(0f, 0f, bufferH.toFloat(), bufferW.toFloat())
+/** Aspect ratio (width/height) of the preview as it is displayed upright in the viewfinder. */
+private fun uprightPreviewAspect(info: com.pawar47.detailzoom.camera.OpenedCameraInfo?): Float {
+    if (info == null) return 3f / 4f
+    val pw = max(1, info.previewWidth)
+    val ph = max(1, info.previewHeight)
+    return if (info.sensorOrientation == 90 || info.sensorOrientation == 270) {
+        ph.toFloat() / pw
     } else {
-        RectF(0f, 0f, bufferW.toFloat(), bufferH.toFloat())
+        pw.toFloat() / ph
     }
+}
+
+/**
+ * Camera2Basic-style TextureView transform. The camera buffer already carries the natural
+ * orientation transform, so only the display rotation (0 in this portrait-locked app) needs to
+ * be compensated. Buffer rect dimensions are swapped for 90/270-degree displays.
+ */
+private fun applyPreviewTransform(tv: TextureView, bufferW: Int, bufferH: Int, displayRotationDeg: Int, viewW: Int, viewH: Int) {
+    if (viewW <= 0 || viewH <= 0 || bufferW <= 0 || bufferH <= 0) return
+    val matrix = Matrix()
+    val viewRect = RectF(0f, 0f, viewW.toFloat(), viewH.toFloat())
     val centerX = viewRect.centerX()
     val centerY = viewRect.centerY()
-    bufferRect.offset(centerX - bufferRect.centerX(), centerY - bufferRect.centerY())
-    val matrix = Matrix()
-    matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL)
-    val scale = max(viewH / bufferRect.height(), viewW / bufferRect.width())
-    matrix.postScale(scale, scale, centerX, centerY)
-    matrix.postRotate(rotationDeg.toFloat(), centerX, centerY)
+    if (displayRotationDeg == 90 || displayRotationDeg == 270) {
+        val bufferRect = RectF(0f, 0f, bufferH.toFloat(), bufferW.toFloat())
+        bufferRect.offset(centerX - bufferRect.centerX(), centerY - bufferRect.centerY())
+        matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL)
+        val scale = max(viewH.toFloat() / bufferH, viewW.toFloat() / bufferW)
+        matrix.postScale(scale, scale, centerX, centerY)
+        matrix.postRotate(90f * (displayRotationDeg / 90 - 2), centerX, centerY)
+    } else if (displayRotationDeg == 180) {
+        matrix.postRotate(180f, centerX, centerY)
+    }
     tv.setTransform(matrix)
 }
 

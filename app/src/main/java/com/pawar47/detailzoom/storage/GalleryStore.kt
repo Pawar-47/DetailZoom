@@ -32,11 +32,15 @@ data class CaptureRecord(
     val diagnostics: Map<String, String>,
 ) {
     val resultClassTitle: String
-        get() = when (resultClass) {
-            "super_resolution" -> "Multi-frame super-resolution"
-            "multi_frame_fusion" -> "Multi-frame fusion (limited diversity)"
-            "single_frame_fallback" -> "Single-frame fallback (no multi-frame SR)"
-            else -> resultClass.ifBlank { "Unknown" }
+        get() {
+            val base = when (resultClass) {
+                "super_resolution" -> "Multi-frame super-resolution"
+                "multi_frame_fusion" -> "Multi-frame fusion (limited diversity)"
+                "single_frame_fallback" -> "Single-frame fallback (no multi-frame SR)"
+                else -> resultClass.ifBlank { "Unknown" }
+            }
+            val upscaled = diagnostics["result.upscaled"] == "1"
+            return if (upscaled && resultClass == "super_resolution") "$base (upscaled beyond 2×)" else base
         }
 
     val disclosure: String

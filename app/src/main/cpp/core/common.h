@@ -90,6 +90,9 @@ struct RgbaImage {
     RgbaImage(int width, int height) : w(width), h(height), data((size_t)width * height * 4, 0) {}
 };
 bool writeRgba(const std::string& path, const RgbaImage& img);
+// Writes the image rotated clockwise by rotationDeg (0/90/180/270). The file dimensions are
+// swapped for 90/270 so the stored raster is upright.
+bool writeRgbaRotated(const std::string& path, const RgbaImage& img, int rotationDeg);
 bool readRgba(const std::string& path, int w, int h, std::vector<uint8_t>& out);
 bool writeRgbPpm(const std::string& path, int w, int h, const std::vector<uint8_t>& rgba);
 bool writeGrayPgm(const std::string& path, const FloatImage& img);

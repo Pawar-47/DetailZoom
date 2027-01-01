@@ -4,6 +4,7 @@ import com.pawar47.detailzoom.camera.DeviceProfileFactory
 import com.pawar47.detailzoom.camera.DeviceTier
 import com.pawar47.detailzoom.camera.GrayFrame
 import com.pawar47.detailzoom.camera.MoonDetector
+import com.pawar47.detailzoom.camera.Orientation
 import com.pawar47.detailzoom.camera.SubjectTracker
 import com.pawar47.detailzoom.camera.ZoomMath
 import com.pawar47.detailzoom.camera.cfaColor
@@ -17,24 +18,29 @@ import kotlin.math.sin
 
 class LogicTests {
     @Test
-    fun zoomMathHonestRangeFor12MP() {
+    fun zoomMathReaches100xWithHonestSrBoundary() {
         val pixels = 12_000_000L
-        val maxWithin = ZoomMath.maxWithinLens(pixels)
-        assertTrue(maxWithin > 4.0 && maxWithin < 5.0)
-        val stops = ZoomMath.withinLensStops(1.0, pixels)
-        assertEquals(1.0, stops.first(), 1e-6)
-        assertEquals(maxWithin, stops.last(), 1e-6)
-        for (i in 1 until stops.size) assertTrue(stops[i] > stops[i - 1])
-        val teleOverall = ZoomMath.maxOverallZoom(3.0, pixels)
-        assertTrue(teleOverall <= 12.0 + 1e-6)
-        assertTrue(teleOverall >= 11.0)
+        val sr = ZoomMath.srWithinLens(pixels)
+        assertTrue(sr > 4.0 && sr < 5.0)
+        assertEquals(100.0, ZoomMath.maxWithinLens(1.0, pixels), 1e-6)
+        assertEquals(10.0, ZoomMath.maxWithinLens(10.0, pixels), 1e-6)
+        val stopsMain = ZoomMath.withinLensStops(1.0, pixels)
+        assertEquals(1.0, stopsMain.first(), 1e-6)
+        assertEquals(100.0, stopsMain.last(), 1e-6)
+        for (i in 1 until stopsMain.size) assertTrue(stopsMain[i] > stopsMain[i - 1])
+        val stopsTele = ZoomMath.withinLensStops(10.0, 10_000_000L)
+        assertEquals(1.0, stopsTele.first(), 1e-6)
+        assertEquals(10.0, stopsTele.last(), 1e-6)
+        assertEquals(100.0, ZoomMath.overallZoom(10.0, stopsTele.last()), 1e-6)
+        assertTrue(ZoomMath.maxWithinLens(0.6, pixels) > 160.0)
+        assertEquals(100.0, ZoomMath.maxOverallZoom(0.6, pixels), 1e-6)
         assertEquals(6.0, ZoomMath.overallZoom(3.0, 2.0), 1e-9)
     }
 
     @Test
-    fun zoomMathLowerPixelsGiveSmallerRange() {
-        assertTrue(ZoomMath.maxWithinLens(6_000_000L) < ZoomMath.maxWithinLens(12_000_000L))
-        assertTrue(ZoomMath.maxWithinLens(2_000_000L) >= 1.35)
+    fun zoomMathLowerPixelsGiveSmallerSrRange() {
+        assertTrue(ZoomMath.srWithinLens(6_000_000L) < ZoomMath.srWithinLens(12_000_000L))
+        assertTrue(ZoomMath.srWithinLens(2_000_000L) >= 1.35)
     }
 
     @Test
@@ -58,9 +64,35 @@ class LogicTests {
 
     @Test
     fun zoomTypeLabels() {
-        assertEquals("Optical tele", ZoomMath.zoomTypeLabel(3.0, 1.0, true))
-        assertEquals("Optical main", ZoomMath.zoomTypeLabel(1.0, 1.0, false))
-        assertTrue(ZoomMath.zoomTypeLabel(1.0, 2.0, false).contains("SR"))
+        assertEquals("Optical tele", ZoomMath.zoomTypeLabel(3.0, 1.0, true, 4.4))
+        assertEquals("Optical main", ZoomMath.zoomTypeLabel(1.0, 1.0, false, 4.4))
+        assertEquals("Optical ultra-wide", ZoomMath.zoomTypeLabel(0.6, 1.0, false, 4.4))
+        assertEquals("Sensor crop + multi-frame SR", ZoomMath.zoomTypeLabel(1.0, 2.0, false, 4.4))
+        assertTrue(ZoomMath.zoomTypeLabel(1.0, 10.0, false, 4.4).contains("Digital"))
+    }
+
+    @Test
+    fun orientationMapsUprightSensorAndOutputRotation() {
+        // Back camera needing 90 degrees clockwise rotation to be upright in portrait.
+        assertEquals(0.25, Orientation.uprightToSensorX(0.1, 0.25, 90), 1e-9)
+        assertEquals(0.9, Orientation.uprightToSensorY(0.1, 0.25, 90), 1e-9)
+        assertEquals(0.8, Orientation.uprightToSensorX(0.2, 0.3, 180), 1e-9)
+        assertEquals(0.7, Orientation.uprightToSensorY(0.2, 0.3, 180), 1e-9)
+        assertEquals(0.7, Orientation.uprightToSensorX(0.2, 0.3, 270), 1e-9)
+        assertEquals(0.2, Orientation.uprightToSensorY(0.2, 0.3, 270), 1e-9)
+        assertEquals(0.2, Orientation.uprightToSensorX(0.2, 0.3, 0), 1e-9)
+        assertEquals(0.3, Orientation.uprightToSensorY(0.2, 0.3, 0), 1e-9)
+        // Saved output rotation for a portrait-locked phone on a 90/270-degree sensor.
+        assertEquals(90, Orientation.outputRotationDegrees(90, 0))
+        assertEquals(270, Orientation.outputRotationDegrees(270, 0))
+        assertEquals(0, Orientation.outputRotationDegrees(90, 90))
+        assertEquals(90, Orientation.outputRotationDegrees(0, 270))
+        // Sensor crop rectangle mapped into upright overview coordinates.
+        val r = Orientation.sensorRectToUpright(0.25, 0.5, 0.5, 0.75, 90)
+        assertEquals(0.25f, r[0], 1e-6f)
+        assertEquals(0.25f, r[1], 1e-6f)
+        assertEquals(0.25f, r[2], 1e-6f)
+        assertEquals(0.25f, r[3], 1e-6f)
     }
 
     @Test

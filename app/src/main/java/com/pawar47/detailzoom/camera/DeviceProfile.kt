@@ -46,7 +46,7 @@ object DeviceProfileFactory {
                 rawBurstFrames = 10,
                 yuvBurstFrames = 8,
                 maxOutputPixels = 12_000_000,
-                maxInputPixels = 12_000_000,
+                maxInputPixels = 12_500_000,
                 defaultAiEnabled = true,
                 defaultAiAlpha = 0.35f,
                 gpuAvailable = gpu,

@@ -13,6 +13,7 @@ struct OutputGeometry {
     double sx = 1.0; // output pixels per reference input pixel (x)
     double sy = 1.0;
     double scale = 1.0;
+    int rotationDeg = 0; // clockwise rotation applied when writing the upright output files
 };
 
 OutputGeometry computeOutputGeometry(const Job& job);

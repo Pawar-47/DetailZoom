@@ -52,6 +52,7 @@ fun cfaColor(cfa: Int, x: Int, y: Int): Int {
 data class OpenedCameraInfo(
     val requestedLens: LensOption,
     val effectiveEquivZoom: Double,
+    val initialZoomWithin: Double,
     val effectiveLabel: String,
     val openedId: String,
     val logicalFallback: Boolean,
@@ -161,6 +162,7 @@ class CameraController(
     private var openedAeMax = 0
     private var openedAeStep = 0.5f
     private var openedMaxInputPixels = 12_000_000
+    private var fallbackReason: String? = null
 
     private var previewBuilder: CaptureRequest.Builder? = null
     private var previewRepeating = false
@@ -356,12 +358,7 @@ class CameraController(
                     device.close()
                     if (cameraDevice === device) cameraDevice = null
                     opening = false
-                    val fallback = params.lens.fallbackId
-                    if (!params.logicalFallback && fallback != null && fallback != params.openedId) {
-                        val retry = params.copy(openedId = fallback, logicalFallback = true)
-                        openParams = retry
-                        openCamera(retry)
-                    } else {
+                    if (!retryLogicalFallback(params, "open error $error")) {
                         postMain { listener.onCameraError("Camera open error ($error)") }
                     }
                 }
@@ -374,18 +371,45 @@ class CameraController(
             }, cameraHandler)
         } catch (e: Exception) {
             opening = false
-            val fallback = params.lens.fallbackId
-            if (!params.logicalFallback && fallback != null) {
-                val retry = params.copy(openedId = fallback, logicalFallback = true)
-                openParams = retry
-                openCamera(retry)
-            } else {
+            if (!retryLogicalFallback(params, "open failed: ${e.message}")) {
                 postMain { listener.onCameraError("Cannot open camera: ${e.message}") }
             }
         }
     }
 
+    /**
+     * Retries the selected lens through its parent logical camera when a physical camera ID
+     * cannot be opened directly (common for Samsung/Pixel telephoto IDs in third-party apps).
+     * The logical camera then applies a crop matching the requested lens's field of view.
+     */
+    private fun retryLogicalFallback(params: OpenParams, reason: String): Boolean {
+        val fallback = params.lens.fallbackId
+        if (params.logicalFallback || fallback == null || fallback == params.openedId) return false
+        fallbackReason = reason
+        val retry = params.copy(openedId = fallback, logicalFallback = true)
+        openParams = retry
+        opening = false
+        previewRepeating = false
+        previewBuilder = null
+        try { session?.close() } catch (_: Exception) {}
+        session = null
+        try { captureReader?.setOnImageAvailableListener(null, null); captureReader?.close() } catch (_: Exception) {}
+        captureReader = null
+        val dev = cameraDevice
+        cameraDevice = null
+        try { dev?.close() } catch (_: Exception) {}
+        openedInfo = null
+        openCamera(retry)
+        return true
+    }
+
+    private fun tryLogicalFallback(reason: String): Boolean {
+        val params = openParams ?: return false
+        return retryLogicalFallback(params, reason)
+    }
+
     private fun setupAfterOpen(device: CameraDevice, params: OpenParams) {
+        if (!params.logicalFallback) fallbackReason = null
         val chars = try {
             manager.getCameraCharacteristics(params.openedId)
         } catch (e: Exception) {
@@ -393,7 +417,9 @@ class CameraController(
             return
         }
         openedChars = chars
-        openedActive = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: Rect(0, 0, 4000, 3000)
+        val activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+        if (activeArray == null && params.lens.fallbackId != null && tryLogicalFallback("no active array metadata")) return
+        openedActive = activeArray ?: Rect(0, 0, 4000, 3000)
         openedSensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
         val caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
         openedManualSensor = caps.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
@@ -441,7 +467,9 @@ class CameraController(
 
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         if (map == null) {
-            postMain { listener.onCameraError("Camera stream configuration unavailable") }
+            if (!retryLogicalFallback(params, "no stream configuration")) {
+                postMain { listener.onCameraError("Camera stream configuration unavailable") }
+            }
             return
         }
 
@@ -469,33 +497,41 @@ class CameraController(
             if (chosen == null) {
                 captureUsesRaw = rawSupported && rawBest != null
                 if (captureUsesRaw) captureSize = rawBest!! else {
-                    postMain { listener.onCameraError("No supported capture stream") }
+                    if (!retryLogicalFallback(params, "no supported capture stream")) {
+                        postMain { listener.onCameraError("No supported capture stream") }
+                    }
                     return
                 }
             } else {
                 captureSize = chosen
             }
         }
-        val fallbackNote = if (params.logicalFallback) {
-            "Physical camera ${params.lens.id} was not directly openable; using logical camera ${params.openedId}"
-        } else null
 
-        // Effective lens description for the camera actually opened.
-        val focal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: params.lens.focalLengthMm
-        val physical = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
-        val focal35 = if (physical != null && physical.width > 0.1f) focal / physical.width * 36f else params.lens.focal35mm
-        val effectiveEquiv = if (params.logicalFallback) 1.0 else params.lens.equivZoom
+        // Effective lens description for the camera actually opened. When a physical tele lens
+        // cannot be opened directly, the parent logical camera is used with a crop matching the
+        // requested lens's field of view, and the UI says so.
+        val logicalFallback = params.logicalFallback
+        val requestedZoom = params.lens.equivZoom
+        val fallbackCrop = logicalFallback && requestedZoom > 1.15
+        val effectiveEquiv = if (logicalFallback) 1.0 else requestedZoom
+        val initialZoom = if (fallbackCrop) requestedZoom.coerceIn(1.0, ZoomMath.MAX_OVERALL_ZOOM) else 1.0
         val effectiveLabel = when {
-            params.logicalFallback -> "Main (logical fallback)"
-            params.lens.isTele -> params.lens.label
-            else -> "Main"
+            logicalFallback && fallbackCrop -> "Main (crop for ${params.lens.label} · fallback)"
+            logicalFallback -> "Main (logical fallback)"
+            else -> params.lens.label
         }
+        val fallbackNote = if (logicalFallback) {
+            val why = fallbackReason?.let { " ($it)" } ?: ""
+            val cropNote = if (fallbackCrop) "; applying a ${ZoomMath.displayZoom(requestedZoom)} crop on the main sensor" else ""
+            "${params.lens.label} (camera id ${params.lens.id}) was not directly openable$why; using logical camera ${params.openedId}$cropNote"
+        } else null
         val info = OpenedCameraInfo(
             requestedLens = params.lens,
             effectiveEquivZoom = effectiveEquiv,
+            initialZoomWithin = initialZoom,
             effectiveLabel = effectiveLabel,
             openedId = params.openedId,
-            logicalFallback = params.logicalFallback,
+            logicalFallback = logicalFallback,
             fallbackNote = fallbackNote,
             captureFormat = if (captureUsesRaw) "raw" else "yuv",
             captureWidth = captureSize.width,
@@ -512,7 +548,7 @@ class CameraController(
             aeCompStep = openedAeStep,
         )
         openedInfo = info
-        zoomWithinLens = 1.0
+        zoomWithinLens = initialZoom
         biasX = 0.0
         biasY = 0.0
         createSessionForCurrentReader()
@@ -561,6 +597,7 @@ class CameraController(
                 switchToYuvFallback("RAW reader could not be created; using YUV")
                 return
             }
+            if (tryLogicalFallback("capture reader failed: ${e.message}")) return
             postMain { listener.onCameraError("Cannot create capture reader: ${e.message}") }
             return
         }
@@ -588,7 +625,7 @@ class CameraController(
                     override fun onConfigureFailed(session: CameraCaptureSession) {
                         if (captureUsesRaw) {
                             switchToYuvFallback("RAW capture session not supported with preview; using YUV")
-                        } else {
+                        } else if (!tryLogicalFallback("capture session configuration failed")) {
                             postMain { listener.onCameraError("Camera session configuration failed") }
                         }
                     }
@@ -598,7 +635,7 @@ class CameraController(
         } catch (e: Exception) {
             if (captureUsesRaw) {
                 switchToYuvFallback("RAW session failed: ${e.message}; using YUV")
-            } else {
+            } else if (!tryLogicalFallback("capture session failed: ${e.message}")) {
                 postMain { listener.onCameraError("Cannot create capture session: ${e.message}") }
             }
         }
@@ -606,11 +643,13 @@ class CameraController(
 
     private fun switchToYuvFallback(note: String) {
         val chars = openedChars ?: return
-        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
-        val yuvSizes = map.getOutputSizes(ImageFormat.YUV_420_888)?.toList().orEmpty()
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val yuvSizes = map?.getOutputSizes(ImageFormat.YUV_420_888)?.toList().orEmpty()
         val chosen = chooseCaptureYuvSize(yuvSizes, openedMaxInputPixels)
         if (chosen == null) {
-            postMain { listener.onCameraError("No YUV capture stream available") }
+            if (!tryLogicalFallback("no YUV capture stream on physical camera")) {
+                postMain { listener.onCameraError("No YUV capture stream available") }
+            }
             return
         }
         captureUsesRaw = false

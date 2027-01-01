@@ -290,6 +290,43 @@ bool writeRgba(const std::string& path, const RgbaImage& img) {
     return static_cast<bool>(out);
 }
 
+bool writeRgbaRotated(const std::string& path, const RgbaImage& img, int rotationDeg) {
+    if (img.data.size() != (size_t)img.w * img.h * 4) return false;
+    int rot = ((rotationDeg % 360) + 360) % 360;
+    rot = ((rot + 45) / 90 * 90) % 360;
+    if (rot == 0) return writeRgba(path, img);
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    const int w = img.w;
+    const int h = img.h;
+    const int outW = (rot == 180) ? w : h;
+    const int outH = (rot == 180) ? h : w;
+    std::vector<uint8_t> row((size_t)outW * 4);
+    for (int oy = 0; oy < outH; ++oy) {
+        for (int ox = 0; ox < outW; ++ox) {
+            int sx, sy;
+            if (rot == 90) {
+                sx = oy;
+                sy = h - 1 - ox;
+            } else if (rot == 180) {
+                sx = w - 1 - ox;
+                sy = h - 1 - oy;
+            } else {
+                sx = w - 1 - oy;
+                sy = ox;
+            }
+            const uint8_t* src = &img.data[((size_t)sy * w + sx) * 4];
+            uint8_t* dst = &row[(size_t)ox * 4];
+            dst[0] = src[0];
+            dst[1] = src[1];
+            dst[2] = src[2];
+            dst[3] = src[3];
+        }
+        out.write(reinterpret_cast<const char*>(row.data()), (std::streamsize)row.size());
+    }
+    return static_cast<bool>(out);
+}
+
 bool readRgba(const std::string& path, int w, int h, std::vector<uint8_t>& out) {
     out.resize((size_t)w * h * 4);
     std::ifstream in(path, std::ios::binary);

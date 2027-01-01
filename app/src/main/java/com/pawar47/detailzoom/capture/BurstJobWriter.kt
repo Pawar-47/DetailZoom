@@ -19,6 +19,7 @@ object BurstJobWriter {
         aiParam: File?,
         aiBin: File?,
         maxFrames: Int,
+        rotationDeg: Int,
     ): File {
         val crop = ZoomMath.cropRect(0, 0, burst.fullWidth, burst.fullHeight, zoomWithinLens, biasX, biasY)
         val lines = ArrayList<String>()
@@ -46,8 +47,13 @@ object BurstJobWriter {
         lines.add("crop.y=${crop[1]}")
         lines.add("crop.width=${crop[2]}")
         lines.add("crop.height=${crop[3]}")
-        lines.add("desiredScale=2.0")
+        // The engine reconstructs on an output grid that fills the profile's pixel cap at any
+        // zoom: the 2x super-resolution core is kept, and beyond 2x the remaining grid is filled
+        // by guided interpolation. Fixing output scale to 2.0 used to shrink photos to ~2 MP at
+        // high zoom.
+        lines.add("desiredScale=256.0")
         lines.add("maxOutputPixels=$maxOutputPixels")
+        lines.add("output.rotationDeg=$rotationDeg")
         lines.add("mode=$mode")
         val useAi = aiEnabled && aiParam != null && aiBin != null
         lines.add("ai.enabled=${if (useAi) 1 else 0}")

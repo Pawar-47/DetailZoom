@@ -194,7 +194,12 @@ bool parseJobFile(const std::string& path, Job& job, std::string& error) {
     if (job.maxOutputPixels <= 0) job.maxOutputPixels = 12'000'000;
     job.maxOutputPixels = std::min(job.maxOutputPixels, 40'000'000);
     if (!(job.desiredScale > 0.1)) job.desiredScale = 2.0;
-    job.desiredScale = std::min(4.0, std::max(0.25, job.desiredScale));
+    job.desiredScale = std::min(256.0, std::max(0.25, job.desiredScale));
+    int rotation = 0;
+    if (parseInt(kv, "output.rotationDeg", rotation)) {
+        rotation = ((rotation % 360) + 360) % 360;
+        job.rotationDeg = ((rotation + 45) / 90 * 90) % 360;
+    }
     if (job.maxFrames <= 0) job.maxFrames = 12;
     job.aiAlpha = std::max(0.0, std::min(0.75, job.aiAlpha));
     return true;
