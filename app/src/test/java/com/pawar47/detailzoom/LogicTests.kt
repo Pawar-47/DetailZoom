@@ -60,6 +60,11 @@ class LogicTests {
         assertEquals(20, b2[1])
         val c = ZoomMath.cropRect(0, 0, 4000, 3000, 1.0, 0.9, -0.9)
         assertEquals(0, c[0]); assertEquals(0, c[1]); assertEquals(4000, c[2]); assertEquals(3000, c[3])
+        val d = ZoomMath.cropRect(0, 0, 4000, 3000, 100.0, 0.0, 0.0)
+        assertEquals(40, d[2]); assertEquals(30, d[3])
+        val e = ZoomMath.cropRect(0, 0, 1920, 1440, 100.0, 0.0, 0.0)
+        assertTrue(e[2] >= 16 && e[3] >= 16)
+        assertEquals(4.0 / 3.0, e[2].toDouble() / e[3].toDouble(), 0.08)
     }
 
     @Test

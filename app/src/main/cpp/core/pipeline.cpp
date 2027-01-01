@@ -437,9 +437,13 @@ static ProcessOutcome runPipelineImpl(const std::string& jobPath, const Progress
             coverage = std::strtod(covText.c_str(), nullptr);
         }
         std::string klass;
+        // At high digital zoom the HR grid is much larger than the sensor sample lattice, so the
+        // touched-pixel fraction falls naturally; the 2x reconstruction core is still real when
+        // frames are registered sub-pixel and the grid is enlarged.
+        const bool enoughCoverage = coverage >= 0.20 || geo.scale >= 3.0;
         if (used < 2) {
             klass = "single_frame_fallback";
-        } else if (rmsShift >= 0.12 && geo.scale >= 1.25 && coverage >= 0.20) {
+        } else if (rmsShift >= 0.12 && geo.scale >= 1.25 && enoughCoverage) {
             klass = "super_resolution";
         } else {
             klass = "multi_frame_fusion";

@@ -72,8 +72,18 @@ object ZoomMath {
         biasY: Double,
     ): IntArray {
         val z = max(1.0, zoomWithinLens)
-        val cropW = max(16, (activeWidth / z).toInt())
-        val cropH = max(16, (activeHeight / z).toInt())
+        val minCrop = 16
+        var cropW = max(1, (activeWidth / z).toInt()).coerceAtMost(max(1, activeWidth))
+        var cropH = max(1, (activeHeight / z).toInt()).coerceAtMost(max(1, activeHeight))
+        // At extreme zoom keep a 16 px minimum crop while preserving the sensor aspect ratio.
+        if (cropH < minCrop && activeHeight >= minCrop) {
+            cropH = minCrop
+            cropW = Math.round(cropH.toDouble() * activeWidth / activeHeight).toInt().coerceIn(1, activeWidth)
+        }
+        if (cropW < minCrop && activeWidth >= minCrop) {
+            cropW = minCrop
+            cropH = Math.round(cropW.toDouble() * activeHeight / activeWidth).toInt().coerceIn(1, activeHeight)
+        }
         val slackX = activeWidth - cropW
         val slackY = activeHeight - cropH
         val bx = biasX.coerceIn(-0.5, 0.5)
